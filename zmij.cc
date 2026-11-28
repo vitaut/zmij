@@ -60,7 +60,7 @@ namespace {
   unsigned long idx;
   _BitScanForward64(&idx, x);
   return idx;
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
   unsigned long idx;
   if (_BitScanForward(&idx, uint32_t(x))) return idx;
   _BitScanForward(&idx, uint32_t(x >> 32));
@@ -635,10 +635,10 @@ struct data {
 #if ZMIJ_USE_NEON
   static constexpr int32_t neg10k = 0x10000 - 10000;
 
-  using int32x4 =
-      typename std::conditional<ZMIJ_MSC_VER != 0, int32_t[4], int32x4_t>::type;
-  using int16x8 =
-      typename std::conditional<ZMIJ_MSC_VER != 0, int16_t[8], int16x8_t>::type;
+  using int32x4 = typename std::conditional<ZMIJ_MSC_VERSION != 0, int32_t[4],
+                                            int32x4_t>::type;
+  using int16x8 = typename std::conditional<ZMIJ_MSC_VERSION != 0, int16_t[8],
+                                            int16x8_t>::type;
 
   uint64_t mul_const = 0xabcc77118461cefd;
   uint64_t hundred_million = 100000000;

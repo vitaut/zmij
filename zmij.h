@@ -29,9 +29,9 @@
 
 #ifdef _MSC_VER
 #  include <intrin.h>  // __lzcnt64/_umul128/__umulh
-#  define ZMIJ_MSC_VER _MSC_VER
+#  define ZMIJ_MSC_VERSION _MSC_VER
 #else
-#  define ZMIJ_MSC_VER 0
+#  define ZMIJ_MSC_VERSION 0
 #endif
 
 #if defined(__has_builtin) && !defined(ZMIJ_NO_BUILTINS)
@@ -111,7 +111,7 @@
 
 #ifdef ZMIJ_USE_SSE
 // Use the provided definition.
-#elif defined(_M_IX86) && ZMIJ_MSC_VER && !defined(__clang__)
+#elif defined(_M_IX86) && ZMIJ_MSC_VERSION && !defined(__clang__)
 // MSVC up to at least 19.37 miscompiles the SSE2 code on 32-bit x86: the
 // upper half of _mm_set_epi64x of a computed 64-bit value comes out wrong.
 #  define ZMIJ_USE_SSE 0
@@ -145,7 +145,7 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE, "SSE4.1 requires SSE");
 
 #if ZMIJ_HAS_ATTRIBUTE(always_inline) && !ZMIJ_OPTIMIZE_SIZE
 #  define ZMIJ_INLINE __attribute__((always_inline)) inline
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
 #  define ZMIJ_INLINE __forceinline
 #else
 #  define ZMIJ_INLINE inline
@@ -153,7 +153,7 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE, "SSE4.1 requires SSE");
 
 #if ZMIJ_HAS_ATTRIBUTE(noinline)
 #  define ZMIJ_NOINLINE __attribute__((noinline))
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
 #  define ZMIJ_NOINLINE __declspec(noinline)
 #else
 #  define ZMIJ_NOINLINE
@@ -260,7 +260,7 @@ constexpr bool is_big_endian = false;
 inline auto byteswap(uint64_t x) noexcept -> uint64_t {
 #if ZMIJ_HAS_BUILTIN(__builtin_bswap64) || ZMIJ_GNUC_BUILTINS
   return __builtin_bswap64(x);
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
   return _byteswap_uint64(x);
 #else
   return ((x & 0xff00000000000000) >> 56) | ((x & 0x00ff000000000000) >> 40) |
@@ -282,7 +282,7 @@ inline ZMIJ_CONSTEXPR20 auto clz(uint64_t x) noexcept -> int {
     unsigned long idx;
     _BitScanReverse64(&idx, x);
     return 63 - idx;
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
     unsigned long idx;
     if (_BitScanReverse(&idx, uint32_t(x >> 32))) return 31 - idx;
     _BitScanReverse(&idx, uint32_t(x));

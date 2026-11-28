@@ -80,10 +80,10 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE,
 #endif
 
 #ifdef _MSC_VER
-#  define ZMIJ_MSC_VER _MSC_VER
+#  define ZMIJ_MSC_VERSION _MSC_VER
 #  include <intrin.h>  // __lzcnt64/_umul128/__umulh
 #else
-#  define ZMIJ_MSC_VER 0
+#  define ZMIJ_MSC_VERSION 0
 #endif
 
 #if defined(__has_builtin) && !defined(ZMIJ_NO_BUILTINS)
@@ -116,7 +116,7 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE,
 
 #if ZMIJ_HAS_ATTRIBUTE(always_inline) && !ZMIJ_OPTIMIZE_SIZE
 #  define ZMIJ_INLINE __attribute__((always_inline)) inline
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
 #  define ZMIJ_INLINE __forceinline
 #else
 #  define ZMIJ_INLINE inline
@@ -138,7 +138,7 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE,
 // Use the provided definition.
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #  define ZMIJ_ALIGNAS(x) _Alignas(x)
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
 #  define ZMIJ_ALIGNAS(x) __declspec(align(x))
 #elif __GNUC__
 #  define ZMIJ_ALIGNAS(x) __attribute__((aligned(x)))
@@ -155,7 +155,7 @@ static const bool is_big_endian = false;
 static inline uint64_t byteswap(uint64_t x) {
 #if ZMIJ_HAS_BUILTIN(__builtin_bswap64)
   return __builtin_bswap64(x);
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
   return _byteswap_uint64(x);
 #else
   return ((x & 0xff00000000000000) >> 56) | ((x & 0x00ff000000000000) >> 40) |
@@ -176,7 +176,7 @@ static inline int clz(uint64_t x) {
   unsigned long idx;
   _BitScanReverse64(&idx, x);  // Fallback to the BSR instruction.
   return 63 - idx;
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
   // Fallback to the 32-bit BSR instruction.
   unsigned long idx;
   if (_BitScanReverse(&idx, (uint32_t)(x >> 32))) return 31 - idx;
@@ -498,7 +498,7 @@ static ZMIJ_INLINE char* write2(char* out, char a, char b) {
   return out + 2;
 }
 
-#if ZMIJ_USE_SSE && !ZMIJ_MSC_VER
+#if ZMIJ_USE_SSE && !ZMIJ_MSC_VERSION
 typedef __m128i m128i;
 #else
 typedef struct {
@@ -517,7 +517,7 @@ typedef struct {
 // File-scope SIMD constants used by to_bcd_4x4, to_unshuffled_digits, and
 // write_digits. The non-SIMD scalar paths don't need these.
 #if ZMIJ_USE_NEON
-#  if ZMIJ_MSC_VER
+#  if ZMIJ_MSC_VERSION
 typedef int32_t int32x4_storage[4];
 typedef int16_t int16x8_storage[8];
 #  else
@@ -1837,7 +1837,7 @@ static ZMIJ_INLINE __m128i to_bcd_4x4(__m128i y, const zmij_data* d) {
 static ZMIJ_MAYBE_UNUSED ZMIJ_INLINE int ctz(uint64_t x) {
 #if ZMIJ_HAS_BUILTIN(__builtin_ctzll)
   return __builtin_ctzll(x);
-#elif ZMIJ_MSC_VER
+#elif ZMIJ_MSC_VERSION
   unsigned long index;
   _BitScanForward64(&index, x);
   return (int)index;

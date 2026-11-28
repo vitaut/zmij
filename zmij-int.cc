@@ -206,7 +206,8 @@ struct u64_lane_tables {
 // plain bsr result. For MSB position b the estimate is the digit count of
 // 2^(b+1) - 1 and the correction threshold is 10^(estimate-1) (0 for the
 // one-digit rows, so the correction never fires).
-#if defined(__LZCNT__) || (ZMIJ_MSC_VER && defined(__AVX2__)) || !ZMIJ_X86_64
+#if defined(__LZCNT__) || (ZMIJ_MSC_VERSION && defined(__AVX2__)) || \
+    !ZMIJ_X86_64
 #  define ZMIJ_COUNT_DIGITS_BSR 0  // clz used as-is
 #else
 #  define ZMIJ_COUNT_DIGITS_BSR 1  // clz evaluated via bsr ^ 63
@@ -245,7 +246,7 @@ struct count_digits_tables {
     // The hardware count is defined at zero (lzcnt / ARM clz return 64) and
     // row 64 covers it, so no | 1 is needed.
     return unsigned(__builtin_clzg(n, 64));
-#elif ZMIJ_MSC_VER && ZMIJ_X86_64
+#elif ZMIJ_MSC_VERSION && ZMIJ_X86_64
     return __lzcnt64(n);  // clang-cl only, where BSR == 0 implies lzcnt
 #else
     return clz(n | 1);
@@ -334,10 +335,10 @@ struct data {
 #if ZMIJ_USE_NEON
   static constexpr int32_t neg10k = 0x10000 - 10000;
 
-  using int32x4 =
-      typename std::conditional<ZMIJ_MSC_VER != 0, int32_t[4], int32x4_t>::type;
-  using int16x8 =
-      typename std::conditional<ZMIJ_MSC_VER != 0, int16_t[8], int16x8_t>::type;
+  using int32x4 = typename std::conditional<ZMIJ_MSC_VERSION != 0, int32_t[4],
+                                            int32x4_t>::type;
+  using int16x8 = typename std::conditional<ZMIJ_MSC_VERSION != 0, int16_t[8],
+                                            int16x8_t>::type;
 
   int32x4 multipliers32 = {div10k_sig, neg10k, div100_sig << 12, neg100};
   int16x8 multipliers16 = {0xce0, neg10};
