@@ -73,12 +73,6 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE,
 #  define ZMIJ_X86_64 0
 #endif
 
-#ifdef __clang__
-#  define ZMIJ_CLANG 1
-#else
-#  define ZMIJ_CLANG 0
-#endif
-
 #ifdef _MSC_VER
 #  define ZMIJ_MSC_VERSION _MSC_VER
 #  include <intrin.h>  // __lzcnt64/_umul128/__umulh

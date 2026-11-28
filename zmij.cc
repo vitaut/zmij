@@ -31,9 +31,9 @@
 #endif
 
 #ifdef __clang__
-#  define ZMIJ_CLANG 1
+#  define ZMIJ_CLANG_VERSION (__clang_major__ * 100 + __clang_minor__)
 #else
-#  define ZMIJ_CLANG 0
+#  define ZMIJ_CLANG_VERSION 0
 #endif
 
 #ifndef ZMIJ_USE_EXP_STRING_TABLE
@@ -76,7 +76,8 @@ namespace {
 ZMIJ_INLINE auto select(uint64_t condition, int64_t true_value,
                         int64_t false_value) -> int64_t {
   // Clang can figure it out on its own.
-  if (!ZMIJ_X86_64 || ZMIJ_CLANG) return condition ? true_value : false_value;
+  if (!ZMIJ_X86_64 || ZMIJ_CLANG_VERSION)
+    return condition ? true_value : false_value;
   ZMIJ_ASM(
       volatile("test %2, %2\n\t"
                "cmovne %1, %0\n\t" :  //
@@ -1091,7 +1092,7 @@ ZMIJ_INLINE auto to_decimal(UInt bin_sig, int64_t raw_exp, bool regular,
                     : compute_dec_exp(int(bin_exp));
   // Force 32-bit reg for sxtw addressing. GCC on AArch64 does it unforced
   // and is faster without the barrier.
-  if (ZMIJ_CLANG || !ZMIJ_AARCH64) ZMIJ_ASM(("" : "+r"(dec_exp)));
+  if (ZMIJ_CLANG_VERSION || !ZMIJ_AARCH64) ZMIJ_ASM(("" : "+r"(dec_exp)));
   unsigned char shift = uint8_t(
       exp_shift_table::enable
           ? d.exp_shifts.data[bin_exp + float_traits<double>::exp_offset]
