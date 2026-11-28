@@ -77,11 +77,8 @@
 #endif
 #if ZMIJ_USE_CONSTEXPR
 #  define ZMIJ_CONSTEXPR constexpr
-#  define ZMIJ_DEFAULT(...) = __VA_ARGS__
 #else
 #  define ZMIJ_CONSTEXPR
-// A default member initializer makes its class a non-aggregate in C++11.
-#  define ZMIJ_DEFAULT(...)
 #endif
 
 #if defined(__cpp_lib_is_constant_evaluated) && ZMIJ_USE_CONSTEXPR

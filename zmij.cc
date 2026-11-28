@@ -50,6 +50,13 @@
 #  define ZMIJ_CONST_DECL static constexpr
 #endif
 
+#if ZMIJ_USE_CONSTEXPR
+#  define ZMIJ_DEFAULT(...) = __VA_ARGS__
+#else
+// A default member initializer makes its class a non-aggregate in C++11.
+#  define ZMIJ_DEFAULT(...)
+#endif
+
 namespace {
 
 [[ZMIJ_MAYBE_UNUSED]] inline auto ctz(uint64_t x) noexcept -> int {
