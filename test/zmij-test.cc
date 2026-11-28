@@ -100,6 +100,26 @@ auto to_shortest(float value) -> std::string {
   return {buffer, end};
 }
 
+// Formats dragonbox's shortest decimal for a positive finite value the way
+// zmij::write does, as an independent oracle.
+template <typename Float> auto dragonbox_shortest(Float value) -> std::string {
+  int max_fixed_dec_exp = sizeof(Float) == sizeof(double) ? 15 : 6;
+  auto ref = jkj::dragonbox::to_decimal(value);
+  std::string digits = std::to_string(ref.significand);
+  int num_digits = int(digits.size());
+  int dec_exp = ref.exponent + num_digits - 1;  // exponent of the leading digit
+  if (dec_exp < -4 || dec_exp > max_fixed_dec_exp) {  // scientific
+    std::string sig_str = num_digits == 1
+                              ? digits
+                              : digits.substr(0, 1) + "." + digits.substr(1);
+    return sig_str + fmt::format("e{:+03d}", dec_exp);
+  }
+  int point = dec_exp + 1;  // digits left of the decimal point
+  if (point <= 0) return "0." + std::string(-point, '0') + digits;
+  if (point >= num_digits) return digits + std::string(point - num_digits, '0');
+  return digits.substr(0, point) + "." + digits.substr(point);
+}
+
 TEST(float_test, normal) {
   EXPECT_EQ(to_shortest(6.62607e-34f), "6.62607e-34");
   EXPECT_EQ(to_shortest(1.342178e+08f), "1.342178e+08");
@@ -116,6 +136,25 @@ TEST(float_test, extra_digit_boundary) {
 TEST(float_test, subnormal) {
   EXPECT_EQ(to_shortest(std::numeric_limits<float>::denorm_min()), "1e-45");
 }
+
+// Every power of two, subnormal ones included, and its neighbors one ulp below
+// and above. Normal powers of two take to_decimal's irregular branch, which
+// relies on this covering all of them.
+template <typename Float> void check_powers_of_two() {
+  using limits = std::numeric_limits<Float>;
+  int min_exp = limits::min_exponent - limits::digits;  // denorm_min
+  for (int exp = min_exp; exp < limits::max_exponent; ++exp) {
+    Float pow2 = std::ldexp(Float(1), exp);
+    for (Float value : {std::nextafter(pow2, Float(0)), pow2,
+                        std::nextafter(pow2, limits::infinity())}) {
+      if (value == 0) continue;  // below denorm_min
+      EXPECT_EQ(to_shortest(value), dragonbox_shortest(value))
+          << "near 2**" << exp;
+    }
+  }
+}
+
+TEST(float_test, powers_of_two) { check_powers_of_two<float>(); }
 
 TEST(float_test, no_overrun) {
   char buffer[zmij::float_buffer_size + 1];
@@ -328,64 +367,6 @@ TEST(double_test, subnormal) {
   EXPECT_EQ(to_shortest(2.2250738585072004e-308), "2.2250738585072004e-308");
 }
 
-TEST(double_test, irregular) {
-  const char* fixed[] = {"0.0001220703125",
-                         "0.000244140625",
-                         "0.00048828125",
-                         "0.0009765625",
-                         "0.001953125",
-                         "0.00390625",
-                         "0.0078125",
-                         "0.015625",
-                         "0.03125",
-                         "0.0625",
-                         "0.125",
-                         "0.25",
-                         "0.5"};
-  for (uint64_t exp = 1; exp < 0x3ff; ++exp) {
-    uint64_t bits = exp << 52;
-    double value = 0;
-    memcpy(&value, &bits, sizeof(double));
-
-    int fixed_start = 1010, fixed_end = 1022;
-    if (exp >= fixed_start && exp <= fixed_end) {
-      EXPECT_EQ(to_shortest(value), fixed[exp - fixed_start]);
-      continue;
-    }
-
-    char expected[32] = {};
-    *jkj::dragonbox::to_chars(value, expected) = '\0';
-
-    EXPECT_EQ(to_shortest(value), expected) << exp;
-  }
-}
-
-TEST(double_test, exponents) {
-  const char* fixed[] = {"0.00012207031250000003", "0.00024414062500000005",
-                         "0.0004882812500000001",  "0.0009765625000000002",
-                         "0.0019531250000000004",  "0.003906250000000001",
-                         "0.007812500000000002",   "0.015625000000000003",
-                         "0.03125000000000001",    "0.06250000000000001",
-                         "0.12500000000000003",    "0.25000000000000006",
-                         "0.5000000000000001",     "1.0000000000000002"};
-  for (uint64_t exp = 0; exp <= 0x3ff; ++exp) {
-    uint64_t bits = (exp << 52) | 1;
-    double value = 0;
-    memcpy(&value, &bits, sizeof(double));
-
-    int fixed_start = 1010, fixed_end = 1023;
-    if (exp >= fixed_start && exp <= fixed_end) {
-      EXPECT_EQ(to_shortest(value), fixed[exp - fixed_start]);
-      continue;
-    }
-
-    char expected[32] = {};
-    *jkj::dragonbox::to_chars(value, expected) = '\0';
-
-    EXPECT_EQ(to_shortest(value), expected) << exp;
-  }
-}
-
 TEST(double_test, small_int) { EXPECT_EQ(to_shortest(1.0), "1"); }
 
 TEST(double_test, zero) {
@@ -423,26 +404,6 @@ static const uint64_t boundary_bits[] = {
 #include "boundary-bits.h"
 };
 
-// Formats dragonbox's shortest decimal for a positive finite value the way
-// zmij::write does, as an independent oracle.
-template <typename Float> auto dragonbox_shortest(Float value) -> std::string {
-  int max_fixed_dec_exp = sizeof(Float) == sizeof(double) ? 15 : 6;
-  auto ref = jkj::dragonbox::to_decimal(value);
-  std::string digits = std::to_string(ref.significand);
-  int num_digits = int(digits.size());
-  int dec_exp = ref.exponent + num_digits - 1;  // exponent of the leading digit
-  if (dec_exp < -4 || dec_exp > max_fixed_dec_exp) {  // scientific
-    std::string sig_str = num_digits == 1
-                              ? digits
-                              : digits.substr(0, 1) + "." + digits.substr(1);
-    return sig_str + fmt::format("e{:+03d}", dec_exp);
-  }
-  int point = dec_exp + 1;  // digits left of the decimal point
-  if (point <= 0) return "0." + std::string(-point, '0') + digits;
-  if (point >= num_digits) return digits + std::string(point - num_digits, '0');
-  return digits.substr(0, point) + "." + digits.substr(point);
-}
-
 // Check zmij against dragonbox on every rounding-boundary double verify.py
 // enumerates.
 TEST(double_test, boundaries) {
@@ -453,26 +414,7 @@ TEST(double_test, boundaries) {
   }
 }
 
-// Every power of two (subnormal ones included) and its neighbors one ulp
-// below and above: the powers of two have an asymmetric rounding interval, and
-// write sends some of them down the regular path.
-template <typename Float> void check_powers_of_two() {
-  using limits = std::numeric_limits<Float>;
-  int min_exp = limits::min_exponent - limits::digits;  // denorm_min
-  for (int exp = min_exp; exp < limits::max_exponent; ++exp) {
-    Float pow2 = std::ldexp(Float(1), exp);
-    for (Float value : {std::nextafter(pow2, Float(0)), pow2,
-                        std::nextafter(pow2, limits::infinity())}) {
-      if (value == 0 || std::isinf(value)) continue;
-      EXPECT_EQ(to_shortest(value), dragonbox_shortest(value))
-          << "2**" << exp << " neighbor " << value;
-    }
-  }
-}
-
 TEST(double_test, powers_of_two) { check_powers_of_two<double>(); }
-
-TEST(float_test, powers_of_two) { check_powers_of_two<float>(); }
 
 TEST(double_test, fixed_with_zeros) {
   EXPECT_EQ(to_shortest(43210.0), "43210");
