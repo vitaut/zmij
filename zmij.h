@@ -34,14 +34,17 @@
 #  define ZMIJ_MSC_VERSION 0
 #endif
 
-#if defined(__has_builtin) && !defined(ZMIJ_NO_BUILTINS)
+#ifndef ZMIJ_USE_BUILTINS
+#  define ZMIJ_USE_BUILTINS 1
+#endif
+#if defined(__has_builtin) && ZMIJ_USE_BUILTINS
 #  define ZMIJ_HAS_BUILTIN(x) __has_builtin(x)
 #else
 #  define ZMIJ_HAS_BUILTIN(x) 0
 #endif
 // GCC only has __has_builtin since version 10, but has had __builtin_clzll,
 // __builtin_ctzll and __builtin_bswap64 much longer.
-#if defined(__GNUC__) && !defined(ZMIJ_NO_BUILTINS)
+#if defined(__GNUC__) && ZMIJ_USE_BUILTINS
 #  define ZMIJ_GNUC_BUILTINS 1
 #else
 #  define ZMIJ_GNUC_BUILTINS 0
@@ -65,7 +68,7 @@
 #elif defined(__cpp_lib_is_constant_evaluated) ||                    \
     ZMIJ_HAS_BUILTIN(__builtin_is_constant_evaluated) ||             \
     (defined(_MSC_VER) && _MSC_VER >= 1925 && !defined(__clang__) && \
-     !defined(__CUDACC__) && !defined(ZMIJ_NO_BUILTINS))
+     !defined(__CUDACC__) && ZMIJ_USE_BUILTINS)
 #  define ZMIJ_USE_IS_CONSTANT_EVALUATED 1
 #else
 #  define ZMIJ_USE_IS_CONSTANT_EVALUATED 0
