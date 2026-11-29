@@ -80,6 +80,7 @@ auto write_hex(char* out, size_t n, float value) noexcept -> char* {
 #include <cmath>   // std::ldexp, std::isinf
 #include <limits>  // std::numeric_limits
 #include <string>  // std::string
+#include <vector>  // std::vector
 
 #include "dragonbox/dragonbox_to_chars.h"
 #include "fmt/format.h"
@@ -398,19 +399,100 @@ TEST(double_test, single_candidate) {
   EXPECT_EQ(to_shortest(6.079537928711555e+61), "6.079537928711555e+61");
 }
 
-// Doubles on or near a rounding decision boundary. boundary-bits.h is a bare
-// initializer list, one bit pattern per line.
-static const uint64_t boundary_bits[] = {
-#include "boundary-bits.h"
+#if !ZMIJ_C && defined(__SIZEOF_INT128__)
+using u128 = unsigned __int128;
+
+struct mod_hit {
+  uint64_t x;
+  uint64_t wraps;  // a * x == m * wraps + residue
+  u128 residue;
 };
 
+// Finds the smallest x <= n with lo <= a * x mod m <= hi, where m == 0 stands
+// for 2**128, 0 <= lo <= hi < m and a < m.
+static auto first_hit(u128 a, u128 m, u128 lo, u128 hi, uint64_t n, mod_hit& h)
+    -> bool {
+  if (lo == 0) {
+    h = {0, 0, 0};
+    return true;
+  }
+  if (a == 0) return false;
+  u128 x = lo / a + (lo % a != 0);
+  if (x <= hi / a) {  // a multiple of a lands in [lo, hi] before any wrap
+    if (x > n) return false;
+    h = {uint64_t(x), 0, a * x};
+    return true;
+  }
+  u128 q = m != 0 ? m / a : (0 - a) / a + 1;
+  u128 r = m != 0 ? m % a : (0 - a) % a;
+  // The smallest wrap count y has r * y % a in [-hi % a, -lo % a]. Its own
+  // wrap count and residue give x without forming m * y.
+  mod_hit y;
+  if (!first_hit(r, a, (a - hi % a) % a, (a - lo % a) % a, n, y)) return false;
+  if (y.x > n / q || lo / a > n) return false;
+  u128 rem = lo % a;
+  bool carry = y.residue > a - rem;
+  u128 x_full = q * y.x + y.wraps + lo / a + 1 + carry;
+  if (x_full > n) return false;
+  h = {uint64_t(x_full), y.x,
+       lo + (carry ? a - (y.residue - (a - rem)) : a - rem - y.residue)};
+  return true;
+}
+
+// Returns the doubles whose fractional part in the regular path lands within
+// five units of a rounding threshold: half_ulp, 2**64 - half_ulp or one of the
+// nine digit boundaries.
+static auto boundary_cases() -> std::vector<uint64_t> {
+  using namespace zmij::detail;
+  std::vector<uint64_t> cases;
+  for (int raw_exp = 1; raw_exp < 2047; ++raw_exp) {
+    int bin_exp = raw_exp - 1075;
+    int dec_exp = compute_dec_exp(bin_exp);
+    int exp_shift = compute_exp_shift(bin_exp, dec_exp + 1);
+    uint128 pow10 = compute_pow10(-dec_exp - 1);
+    // exp_shift is in [-3, 0]. Dropping that many bits of pow10 leaves the
+    // top 64 bits of a * bin_sig mod 2**128 at most one below the fraction.
+    u128 a = (u128(pow10.hi) << 64 | pow10.lo) >> -exp_shift;
+    uint64_t half_ulp = pow10.hi >> (1 - exp_shift);
+    uint64_t thresholds[11] = {half_ulp, 0 - half_ulp};
+    for (int d = 1; d <= 9; ++d) {
+      thresholds[d + 1] =
+          uint64_t(((u128(d) << 64) - (u128(1) << 63) - 6) / 10);
+    }
+    uint64_t max_sig = (uint64_t(1) << 53) - 1;
+    for (uint64_t t : thresholds) {
+      u128 lo = u128(t - 5) << 64, hi = u128(t + 5) << 64 | ~uint64_t(0);
+      std::vector<uint64_t> hits;
+      uint64_t sig = raw_exp == 1 ? 1 : uint64_t(1) << 52;
+      for (; sig <= max_sig && hits.size() <= 512; ++sig) {
+        u128 c = a * sig;
+        mod_hit h = {0, 0, 0};
+        if ((c < lo || c > hi) &&
+            !first_hit(a, 0, lo - c, hi - c, max_sig - sig, h)) {
+          break;
+        }
+        sig += h.x;
+        hits.push_back((uint64_t(raw_exp - 1) << 52) + sig);
+      }
+      // Past 512 hits, a window is a cluster of exact ties that share one
+      // fraction, and the first two stand for the rest.
+      if (hits.size() > 512) hits.resize(2);
+      cases.insert(cases.end(), hits.begin(), hits.end());
+    }
+  }
+  return cases;
+}
+
 TEST(double_test, boundaries) {
-  for (uint64_t bits : boundary_bits) {
+  std::vector<uint64_t> cases = boundary_cases();
+  EXPECT_GT(cases.size(), 5000u);
+  for (uint64_t bits : cases) {
     double value = 0;
     memcpy(&value, &bits, sizeof(value));
     EXPECT_EQ(to_shortest(value), dragonbox_shortest(value)) << "bits=" << bits;
   }
 }
+#endif  // !ZMIJ_C && defined(__SIZEOF_INT128__)
 
 TEST(double_test, powers_of_two) { check_powers_of_two<double>(); }
 
