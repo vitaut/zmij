@@ -398,14 +398,12 @@ TEST(double_test, single_candidate) {
   EXPECT_EQ(to_shortest(6.079537928711555e+61), "6.079537928711555e+61");
 }
 
-// Rounding-boundary doubles enumerated by verify.py (see --dump-boundaries).
-// boundary-bits.h is a bare initializer list, one bit pattern per line.
+// Doubles on or near a rounding decision boundary. boundary-bits.h is a bare
+// initializer list, one bit pattern per line.
 static const uint64_t boundary_bits[] = {
 #include "boundary-bits.h"
 };
 
-// Check zmij against dragonbox on every rounding-boundary double verify.py
-// enumerates.
 TEST(double_test, boundaries) {
   for (uint64_t bits : boundary_bits) {
     double value = 0;

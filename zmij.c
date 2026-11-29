@@ -571,7 +571,7 @@ enum {
 
 typedef struct {
   uint64_t threshold;
-  // +6 is needed for boundary cases found by verify.py.
+  // +6 covers the truncation of the fraction.
   uint64_t biased_half;
 #if ZMIJ_USE_NEON
   uint64_t mul_const;
