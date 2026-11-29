@@ -482,7 +482,7 @@ template <typename Float> struct float_traits : std::numeric_limits<Float> {
 
   static ZMIJ_CONSTEXPR20 auto to_bits(Float value) noexcept -> sig_type {
 #if defined(__cpp_lib_bit_cast) && __cpp_lib_bit_cast >= 201806L
-    if (std::is_constant_evaluated()) {
+    if (is_constant_evaluated()) {
       if constexpr (sizeof(sig_type) == sizeof(Float))
         return std::bit_cast<sig_type>(value);
     }
