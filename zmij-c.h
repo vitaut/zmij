@@ -7,12 +7,12 @@
 #ifndef ZMIJ_C_H_
 #define ZMIJ_C_H_
 
-#ifndef ZMIJ_API
-#define ZMIJ_API static inline
-#endif
-
 #include <stddef.h>  // size_t
 #include <string.h>  // memcpy
+
+#ifndef ZMIJ_API
+#  define ZMIJ_API static inline
+#endif
 
 // Implementation details, use the zmij_write functions instead.
 char* zmij_detail_write_f(float value, char* buffer);
