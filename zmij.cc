@@ -1279,6 +1279,39 @@ template <typename Float> auto to_decimal(Float value) noexcept -> dec_fp<> {
   return {dec.sig * 10 + uint64_t(last_digit), dec.exp, negative};
 }
 
+// Writes a nonzero binary32/64 significand right-aligned in a 9/17-byte
+// field. num_digits excludes trailing zeros. The leading exponent uses the
+// full digit count (end minus the returned pointer).
+template <typename Float>
+auto write_significand(char* end, uint64_t value, int& num_digits) noexcept
+    -> char* {
+  using traits = float_traits<Float>;
+  constexpr int width = traits::max_digits10;
+  assert(value != 0 && value < pow10s[width]);
+  auto sig = typename traits::sig_type(value);
+  unsigned last = unsigned(sig % 10);
+  end[-1] = char('0' + last);
+  if (sig < 10) {
+    num_digits = 1;
+    return end - 1;
+  }
+  char* first = end - width;
+  auto hi = to_digits<traits::num_bits>(sig / 10, static_data);
+  memcpy(first, &hi.digits, width - 1);
+  char* trimmed_end = last ? end : first + hi.num_digits;
+  // Normal significands usually have at most one leading zero in this field.
+  first += sig < pow10s[width - 1];
+  if ZMIJ_UNLIKELY (sig < pow10s[width - 2]) {
+    while (*first == '0') ++first;
+  }
+  num_digits = int(trimmed_end - first);
+  return first;
+}
+
+template auto write_significand<float>(char*, uint64_t, int&) noexcept -> char*;
+template auto write_significand<double>(char*, uint64_t, int&) noexcept
+    -> char*;
+
 // It is slightly faster to return a pointer to the end than the size.
 template <typename Float>
 auto write(char* buffer, Float value) noexcept -> char* {
