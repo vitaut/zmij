@@ -87,6 +87,52 @@ inline auto to_chars_hex(char* first, char* last, float value, int precision)
   return to_chars_hex(first, last, double(value), precision);
 }
 
+// Writes 8 (uint32_t) or 16 (uint64_t) zero-padded digits and returns the
+// length of the field excluding trailing zeros.
+template <typename UInt>
+auto write_padded_digits(char* buffer, UInt value) noexcept -> int;
+
+// Writes the significand right-aligned at end and returns its first digit.
+// num_digits excludes trailing zeros. The full length is end - first.
+template <typename Float>
+inline auto write_significand(char* end, uint64_t value,
+                              int& num_digits) noexcept -> char* {
+  using traits = float_traits<Float>;
+  constexpr int width = traits::max_digits10;
+  constexpr uint64_t threshold =
+      traits::num_bits == 32 ? uint64_t(1e8) : uint64_t(1e16);
+  assert(value != 0 && value < threshold * 10);
+  auto sig = typename traits::sig_type(value);
+  unsigned last = unsigned(sig % 10);
+  end[-1] = char('0' + last);
+  if (sig < 10) {
+    num_digits = 1;
+    return end - 1;
+  }
+  char* first = end - width;
+  int hi_digits = write_padded_digits(first, sig / 10);
+  char* trimmed_end = last ? end : first + hi_digits;
+  // Normal significands usually have at most one leading zero in this field.
+  first += sig < threshold;
+  if ZMIJ_UNLIKELY (sig < threshold / 10) {
+    while (*first == '0') ++first;
+  }
+  num_digits = int(trimmed_end - first);
+  return first;
+}
+
+template <typename Float>
+inline auto write_significand(char* end, uint128_t sig,
+                              int& num_digits) noexcept -> char* {
+  char* first = end;
+  do {
+    *--first = char('0' + int(divmod10(sig)));
+  } while (sig != uint128_t(0));
+  num_digits = int(end - first);
+  while (num_digits > 1 && first[num_digits - 1] == '0') --num_digits;
+  return first;
+}
+
 // Writes `value` in its shortest form to `buffer`, either always in scientific
 // notation (e.g. 1.5e+00) or, for `general`, picking fixed or scientific per
 // the printf %g rule. Requires buffer_sizes<Float>::scientific capacity and
@@ -105,13 +151,12 @@ auto to_chars(Float value, char* buffer, chars_format fmt) noexcept -> char* {
     return general ? buffer : write_big_exp(buffer, 0);
   }
 
-  remove_trailing_zeros(dec);
   char buf[40];  // long double's shortest form has up to 36 significant digits
-  char* digits = buf + sizeof(buf);
+  char* end = buf + sizeof(buf);
   int num_digits = 0;
-  for (auto sig = dec.sig; sig != decltype(sig)(0); ++num_digits)
-    *--digits = char('0' + int(divmod10(sig)));
-  int lead_exp = dec.exp + num_digits - 1;  // leading digit's decimal exponent
+  char* digits = write_significand<Float>(end, dec.sig, num_digits);
+  // leading digit's decimal exponent
+  int lead_exp = dec.exp + int(end - digits) - 1;
 
   // %g with precision = num_digits uses fixed notation when the leading
   // exponent is in [-4, num_digits), else scientific (per the standard).
