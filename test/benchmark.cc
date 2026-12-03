@@ -20,6 +20,14 @@
 #include <type_traits>
 
 #include "fmt/format.h"
+#include "zmij-to-chars.h"
+
+template <typename Float, zmij::format fmt>
+static auto shortest_to_chars(Float value, char* buf) -> char* {
+  return zmij::to_chars(buf, buf + zmij::buffer_sizes<Float>::scientific, value,
+                        fmt)
+      .ptr;
+}
 
 constexpr int num_per_digit = 100'000;
 
@@ -260,6 +268,12 @@ class pretty_reporter : public benchmark::ConsoleReporter {
 
 template <typename T> static void register_all(bool per_digit) {
   auto& v = methods<T>;
+  if (v.empty()) return;
+  std::string type = std::is_same_v<T, double> ? "double" : "float";
+  register_method_<T>(type + "/general",
+                      shortest_to_chars<T, zmij::format::general>);
+  register_method_<T>(type + "/scientific",
+                      shortest_to_chars<T, zmij::format::scientific>);
   std::sort(v.begin(), v.end(), [](const method<T>& a, const method<T>& b) {
     return a.name < b.name;
   });

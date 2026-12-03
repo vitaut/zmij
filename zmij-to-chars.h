@@ -87,6 +87,23 @@ inline auto to_chars_hex(char* first, char* last, float value, int precision)
   return to_chars_hex(first, last, double(value), precision);
 }
 
+// Returns the first digit of the significand ending at end, with the count
+// of significant digits after removing trailing zeros in num_digits.
+template <typename Float>
+auto write_significand(char* end, uint64_t sig, int& num_digits) noexcept
+    -> char*;
+
+template <typename Float>
+inline auto write_significand(char* end, uint128_t sig,
+                              int& num_digits) noexcept -> char* {
+  char* first = end;
+  do {
+    *--first = char('0' + int(divmod10(sig)));
+  } while (sig != uint128_t(0));
+  num_digits = int(end - first);
+  return first;
+}
+
 // Writes `value` in its shortest form to `buffer`, either always in scientific
 // notation (e.g. 1.5e+00) or, for `general`, picking fixed or scientific per
 // the printf %g rule. Requires buffer_sizes<Float>::scientific capacity and
@@ -105,13 +122,14 @@ auto to_chars(Float value, char* buffer, chars_format fmt) noexcept -> char* {
     return general ? buffer : write_big_exp(buffer, 0);
   }
 
-  remove_trailing_zeros(dec);
+  // The packed binary32/64 path accounts for trailing zeros as it writes.
+  if (sizeof(dec.sig) > sizeof(uint64_t)) remove_trailing_zeros(dec);
   char buf[40];  // long double's shortest form has up to 36 significant digits
-  char* digits = buf + sizeof(buf);
+  char* end = buf + sizeof(buf);
   int num_digits = 0;
-  for (auto sig = dec.sig; sig != decltype(sig)(0); ++num_digits)
-    *--digits = char('0' + int(divmod10(sig)));
-  int lead_exp = dec.exp + num_digits - 1;  // leading digit's decimal exponent
+  char* digits = write_significand<Float>(end, dec.sig, num_digits);
+  // leading digit's decimal exponent
+  int lead_exp = dec.exp + int(end - digits) - 1;
 
   // %g with precision = num_digits uses fixed notation when the leading
   // exponent is in [-4, num_digits), else scientific (per the standard).
