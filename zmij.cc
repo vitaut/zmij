@@ -1279,6 +1279,16 @@ template <typename Float> auto to_decimal(Float value) noexcept -> dec_fp<> {
   return {dec.sig * 10 + uint64_t(last_digit), dec.exp, negative};
 }
 
+template <typename UInt>
+auto write_padded_digits(char* buffer, UInt value) noexcept -> int {
+  auto digits = to_digits<sizeof(UInt) * 8>(value, static_data);
+  memcpy(buffer, &digits.digits, sizeof(digits.digits));
+  return digits.num_digits;
+}
+
+template auto write_padded_digits(char*, uint32_t) noexcept -> int;
+template auto write_padded_digits(char*, uint64_t) noexcept -> int;
+
 // It is slightly faster to return a pointer to the end than the size.
 template <typename Float>
 auto write(char* buffer, Float value) noexcept -> char* {

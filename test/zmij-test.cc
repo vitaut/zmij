@@ -610,6 +610,44 @@ TEST(double_test, to_chars_format) {
   EXPECT_EQ(std::string(small, 3), "123");  // "1234.57" truncated to 3 chars
 }
 
+template <typename Float>
+void check_shortest_formats(Float value, const char* general,
+                            const char* scientific) {
+  constexpr size_t capacity = zmij::buffer_sizes<Float>::scientific;
+  for (auto f : {zmij::chars_format::general, zmij::chars_format::scientific}) {
+    std::string expected =
+        f == zmij::chars_format::general ? general : scientific;
+    for (size_t n = 0; n <= capacity; ++n) {
+      char buf[capacity + 1];
+      memset(buf, '?', sizeof(buf));
+      auto r = zmij::to_chars(buf, buf + n, value, f);
+      auto prefix = expected.substr(0, n);
+      ASSERT_EQ(r.ptr, buf + prefix.size());
+      EXPECT_EQ(r.ec,
+                n < expected.size() ? std::errc::value_too_large : std::errc());
+      EXPECT_EQ(std::string(buf, r.ptr), prefix);
+      EXPECT_EQ(buf[n], '?');
+    }
+  }
+}
+
+TEST(double_test, shortest_format_digits) {
+  check_shortest_formats(-65.61361699999998, "-65.61361699999998",
+                         "-6.561361699999998e+01");
+  check_shortest_formats(1.0000000000000002, "1.0000000000000002",
+                         "1.0000000000000002e+00");
+  check_shortest_formats(19.90, "19.9", "1.99e+01");
+  check_shortest_formats(std::numeric_limits<double>::denorm_min(), "5e-324",
+                         "5e-324");
+}
+
+TEST(float_test, shortest_format_digits) {
+  check_shortest_formats(-65.61362f, "-65.61362", "-6.561362e+01");
+  check_shortest_formats(100.0f, "1e+02", "1e+02");
+  check_shortest_formats(std::numeric_limits<float>::denorm_min() * 123,
+                         "1.72e-43", "1.72e-43");
+}
+
 // Precision beyond the fast-path limit routes through the exact big-integer
 // writer and still matches printf, with truncation reported as before.
 TEST(double_test, to_chars_large_precision) {

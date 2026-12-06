@@ -5,6 +5,7 @@
 
 #include "benchmark.h"
 #include "dragonbox/dragonbox_to_chars.h"
+#include "zmij-to-chars.h"
 #include "zmij.h"
 
 namespace zmij {
@@ -31,6 +32,17 @@ auto dtoa_zmij(double value, char* buffer) -> char* {
 }
 
 REGISTER_DTOA(zmij);
+
+template <zmij::format fmt>
+static auto shortest_to_chars(double value, char* buf) -> char* {
+  char* end = buf + zmij::buffer_sizes<double>::scientific;
+  return zmij::to_chars(buf, end, value, fmt).ptr;
+}
+
+static int register_dtoa_general = register_method_<double>(
+    "zmij/general", shortest_to_chars<zmij::format::general>);
+static int register_dtoa_scientific = register_method_<double>(
+    "zmij/scientific", shortest_to_chars<zmij::format::scientific>);
 
 auto dtoa_dragonbox(double value, char* buffer) -> char* {
   return jkj::dragonbox::to_chars(value, buffer,
