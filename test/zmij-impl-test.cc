@@ -387,6 +387,16 @@ TEST(zmij_impl_test, write_big_allocation_failure) {
   // The same call succeeds once allocation works again.
   EXPECT_NE(zmij::write_scientific(buf, sizeof(buf), value, 30), nullptr);
 }
+
+TEST(zmij_impl_test, x87_pseudo_denormal) {
+  using traits = zmij::detail::float_traits<long double>;
+  if (traits::digits != 64) GTEST_SKIP() << "long double is not x87 80-bit";
+  // -LDBL_MIN as a pseudo-denormal: sign and integer bit set, exponent field 0.
+  // The FPU reads it as exponent 1.
+  auto bits =
+      traits::sig_type(1) << (traits::num_bits - 1) | traits::implicit_bit;
+  EXPECT_EQ(traits::get_exp(bits), 1);
+}
 #endif  // ZMIJ_USE_LONG_DOUBLE
 
 #if ZMIJ_USE_FLOAT128
