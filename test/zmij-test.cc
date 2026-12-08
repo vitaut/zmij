@@ -1210,6 +1210,22 @@ TEST(long_double_test, write_hex) {
   EXPECT_EQ(to_hex(1024.0L), "0x1p+10");
   EXPECT_EQ(to_hex(3.25L), "0x1.ap+1");
 }
+
+// The FPU reads an x87 pseudo-denormal (exponent field 0, integer bit set) as
+// exponent 1, the same value as the normal encoding with that significand.
+TEST(long_double_test, pseudo_denormal) {
+  if (LDBL_MANT_DIG != 64) GTEST_SKIP() << "long double is not x87 80-bit";
+  // -LDBL_MIN as a pseudo-denormal: significand 1 << 63, sign+exponent 0x8000.
+  // Arithmetic would canonicalize it, and so would the optimizer if it could
+  // see the bytes, so they are copied through volatile reads.
+  volatile unsigned char bytes[16] = {0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0x80};
+  long double value;
+  auto* p = reinterpret_cast<unsigned char*>(&value);
+  for (size_t i = 0; i < sizeof(value); ++i) p[i] = bytes[i];
+  char buf[zmij::long_double_buffer_size];
+  EXPECT_EQ(std::string(buf, zmij::write(buf, sizeof(buf), value)),
+            "-3.3621031431120935063e-4932");
+}
 #endif  // ZMIJ_USE_LONG_DOUBLE
 
 #endif  // !ZMIJ_C
