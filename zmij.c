@@ -37,6 +37,8 @@
 
 #ifdef ZMIJ_USE_SSE
 // Use the provided definition.
+#elif defined(_M_ARM64EC) || defined(__arm64ec__)
+#  define ZMIJ_USE_SSE 0
 #elif defined(__SSE2__)
 #  define ZMIJ_USE_SSE ZMIJ_USE_SIMD
 #elif defined(_M_AMD64) || (defined(_M_IX86_FP) && _M_IX86_FP == 2)
@@ -67,7 +69,7 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE,
 #  define ZMIJ_AARCH64 0
 #endif
 
-#ifdef __x86_64__
+#if defined(__x86_64__) && !defined(__arm64ec__)
 #  define ZMIJ_X86_64 1
 #else
 #  define ZMIJ_X86_64 0
@@ -230,16 +232,16 @@ static uint128_t umul128(uint64_t x, uint64_t y) {
 #if ZMIJ_USE_INT128
   return (uint128_t)x * y;
 #else
-#  if defined(_M_AMD64)
+#  if defined(_M_ARM64) || defined(_M_ARM64EC)
+  {
+    uint128 result = {__umulh(x, y), x * y};
+    return result;
+  }
+#  elif defined(_M_AMD64)
   {
     uint64_t hi = 0;
     uint64_t lo = _umul128(x, y, &hi);
     uint128 result = {hi, lo};
-    return result;
-  }
-#  elif defined(_M_ARM64)
-  {
-    uint128 result = {__umulh(x, y), x * y};
     return result;
   }
 #  endif

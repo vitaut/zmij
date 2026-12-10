@@ -90,7 +90,7 @@
 #  define ZMIJ_CONSTEXPR20
 #endif
 
-#ifdef __x86_64__
+#if defined(__x86_64__) && !defined(__arm64ec__)
 #  define ZMIJ_X86_64 1
 #else
 #  define ZMIJ_X86_64 0
@@ -111,6 +111,8 @@
 
 #ifdef ZMIJ_USE_SSE
 // Use the provided definition.
+#elif defined(_M_ARM64EC) || defined(__arm64ec__)
+#  define ZMIJ_USE_SSE 0
 #elif defined(_M_IX86) && ZMIJ_MSC_VERSION && !defined(__clang__)
 // MSVC up to at least 19.37 miscompiles the SSE2 code on 32-bit x86: the
 // upper half of _mm_set_epi64x of a computed 64-bit value comes out wrong.
@@ -389,14 +391,15 @@ inline ZMIJ_CONSTEXPR auto umul128(uint64_t x, uint64_t y) noexcept
 #if ZMIJ_USE_INT128
   return uint128_t(x) * y;
 #else
-#  if ZMIJ_USE_IS_CONSTANT_EVALUATED && defined(_M_AMD64)
+#  if ZMIJ_USE_IS_CONSTANT_EVALUATED && \
+      (defined(_M_ARM64) || defined(_M_ARM64EC))
+  if (!is_constant_evaluated()) return {__umulh(x, y), x * y};
+#  elif ZMIJ_USE_IS_CONSTANT_EVALUATED && defined(_M_AMD64)
   if (!is_constant_evaluated()) {
     uint64_t hi = 0;
     uint64_t lo = _umul128(x, y, &hi);
     return {hi, lo};
   }
-#  elif ZMIJ_USE_IS_CONSTANT_EVALUATED && defined(_M_ARM64)
-  if (!is_constant_evaluated()) return {__umulh(x, y), x * y};
 #  endif
   uint64_t a = x >> 32;
   uint64_t b = uint32_t(x);
