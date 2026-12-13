@@ -1297,6 +1297,11 @@ auto write_unsigned(char* out, UInt value) noexcept -> char*;
 template <typename Int>
 auto write_signed(char* out, Int value) noexcept -> char*;
 
+// Writes 8 (uint32_t) or 16 (uint64_t) zero-padded digits and returns the
+// length of the field excluding trailing zeros.
+template <typename UInt>
+auto write_padded_digits(char* buffer, UInt value) noexcept -> int;
+
 }  // namespace detail
 
 /// Converts `value` into the shortest correctly rounded decimal representation.
