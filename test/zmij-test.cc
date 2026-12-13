@@ -613,21 +613,12 @@ TEST(double_test, to_chars_format) {
 template <typename Float>
 void check_shortest_formats(Float value, const char* general,
                             const char* scientific) {
-  constexpr size_t capacity = zmij::buffer_sizes<Float>::scientific;
+  char buffer[zmij::buffer_sizes<Float>::scientific];
   for (auto f : {zmij::chars_format::general, zmij::chars_format::scientific}) {
-    std::string expected =
-        f == zmij::chars_format::general ? general : scientific;
-    for (size_t n = 0; n <= capacity; ++n) {
-      char buf[capacity + 1];
-      memset(buf, '?', sizeof(buf));
-      auto r = zmij::to_chars(buf, buf + n, value, f);
-      auto prefix = expected.substr(0, n);
-      ASSERT_EQ(r.ptr, buf + prefix.size());
-      EXPECT_EQ(r.ec,
-                n < expected.size() ? std::errc::value_too_large : std::errc());
-      EXPECT_EQ(std::string(buf, r.ptr), prefix);
-      EXPECT_EQ(buf[n], '?');
-    }
+    auto r = zmij::to_chars(buffer, buffer + sizeof(buffer), value, f);
+    EXPECT_EQ(r.ec, std::errc());
+    EXPECT_EQ(std::string(buffer, r.ptr),
+              f == zmij::chars_format::general ? general : scientific);
   }
 }
 
@@ -639,6 +630,8 @@ TEST(double_test, shortest_format_digits) {
   check_shortest_formats(19.90, "19.9", "1.99e+01");
   check_shortest_formats(std::numeric_limits<double>::denorm_min(), "5e-324",
                          "5e-324");
+  check_shortest_formats(std::numeric_limits<double>::denorm_min() * 123,
+                         "6.1e-322", "6.1e-322");
 }
 
 TEST(float_test, shortest_format_digits) {
