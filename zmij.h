@@ -983,10 +983,22 @@ inline ZMIJ_CONSTEXPR20 auto write_constexpr(char* out, size_t n,
                       num_digits - lead_exp - 1, 0);
 }
 
-inline ZMIJ_CONSTEXPR20 auto write_big(writer& w, bigint num, int bin_exp,
-                                       int precision, char* digits,
-                                       int digits_size,
-                                       zmij::format fmt) noexcept -> size_t {
+// Decimal digits, most significant first, and the exponent of the first one.
+struct big_decimal {
+  char* digits;
+  int num_digits;
+  int lead_exp;
+};
+
+// Computes the exact decimal digits of num * 2**bin_exp into
+// digits[0..digits_size), consuming num, and rounds them (ties to even) to
+// `precision` digits in `fmt` notation like write_big. A shorter exact value
+// isn't padded, and the digits may end in zeros.
+inline ZMIJ_CONSTEXPR20 auto to_decimal_big(bigint num, int bin_exp,
+                                            int precision, zmij::format fmt,
+                                            char* digits,
+                                            int digits_size) noexcept
+    -> big_decimal {
   bool general = fmt == zmij::format::general;
   bool fixed = fmt == zmij::format::fixed;
   assert(precision >= general);
@@ -1052,19 +1064,50 @@ inline ZMIJ_CONSTEXPR20 auto write_big(writer& w, bigint num, int bin_exp,
       }
     }
   }
+  return {p, num_digits, lead_exp};
+}
 
+// Writes `dec`, rounded by to_decimal_big, in `fmt` notation with `precision`
+// digits.
+inline ZMIJ_CONSTEXPR20 auto write_big(writer& w, big_decimal dec,
+                                       int precision, zmij::format fmt) noexcept
+    -> size_t {
+  bool general = fmt == zmij::format::general;
+  bool fixed = fmt == zmij::format::fixed;
   int decimal_places = precision;  // fractional digit positions to emit
   if (general) {
     // Drop trailing zeros and pick fixed or scientific.
-    while (num_digits > 1 && p[num_digits - 1] == '0') --num_digits;
-    fixed = lead_exp >= -4 && lead_exp < precision;
-    decimal_places = num_digits - lead_exp - 1;
+    while (dec.num_digits > 1 && dec.digits[dec.num_digits - 1] == '0')
+      --dec.num_digits;
+    fixed = dec.lead_exp >= -4 && dec.lead_exp < precision;
+    decimal_places = dec.num_digits - dec.lead_exp - 1;
   }
 
   // %e pads the fraction to `precision` digits; %g and shortest emit none.
-  int num_tail_zeros = general ? 0 : precision - num_digits + 1;
-  return write_number(w, p, num_digits, lead_exp, fixed, decimal_places,
-                      num_tail_zeros);
+  int num_tail_zeros = general ? 0 : precision - dec.num_digits + 1;
+  return write_number(w, dec.digits, dec.num_digits, dec.lead_exp, fixed,
+                      decimal_places, num_tail_zeros);
+}
+
+// Converts finite `value`, ignoring its sign, like the bigint overload.
+// `limbs` and `digits` must hold float_traits<Float>::big_limbs and
+// ::big_digits elements.
+template <typename Float>
+ZMIJ_CONSTEXPR20 auto to_decimal_big(Float value, int precision, format fmt,
+                                     uint32_t* limbs, char* digits) noexcept
+    -> big_decimal {
+  using traits = float_traits<Float>;
+  auto bits = traits::to_bits(value);
+  auto bin_exp = traits::get_exp(bits);
+  auto bin_sig = traits::get_sig(bits);
+  if ZMIJ_UNLIKELY (!traits::is_normal(bin_exp)) {
+    bin_exp = 1;  // subnormal or zero
+    bin_sig = bin_sig ^ traits::implicit_bit;
+  }
+  bin_sig = bin_sig ^ traits::implicit_bit;
+  bigint num(bin_sig, limbs, traits::big_limbs);
+  return to_decimal_big(num, int(bin_exp - traits::exp_offset), precision, fmt,
+                        digits, traits::big_digits);
 }
 
 template <typename Float>
@@ -1072,19 +1115,10 @@ ZMIJ_CONSTEXPR20 auto write_big(char* out, size_t n, Float value, int precision,
                                 format fmt) noexcept -> size_t {
   using traits = float_traits<Float>;
   auto bits = traits::to_bits(value);
-  auto bin_exp = traits::get_exp(bits);
-  auto bin_sig = traits::get_sig(bits);
-
   writer w = {out, out + n, 0};
   if (traits::is_negative(bits)) w.write('-');
-
-  if ZMIJ_UNLIKELY (!traits::is_normal(bin_exp)) {
-    if (bin_exp != 0)  // inf or nan
-      return w.write(bin_sig != 0 ? "nan" : "inf", 3);
-    bin_exp = 1;  // subnormal or zero
-    bin_sig = bin_sig ^ traits::implicit_bit;
-  }
-  bin_sig = bin_sig ^ traits::implicit_bit;
+  if ZMIJ_UNLIKELY (traits::get_exp(bits) == traits::exp_mask)
+    return w.write(traits::get_sig(bits) != 0 ? "nan" : "inf", 3);
 
   // The big integer's limbs and the decimal digits stay on the stack except for
   // the extended long double case, which is too large (~11.6 KB) and puts both
@@ -1102,9 +1136,8 @@ ZMIJ_CONSTEXPR20 auto write_big(char* out, size_t n, Float value, int precision,
     if (!limbs) return 0;
     digits = reinterpret_cast<char*>(limbs + traits::big_limbs);
   }
-  bigint num(bin_sig, limbs, traits::big_limbs);
-  size_t size = write_big(w, num, int(bin_exp - traits::exp_offset), precision,
-                          digits, traits::big_digits, fmt);
+  big_decimal dec = to_decimal_big(value, precision, fmt, limbs, digits);
+  size_t size = write_big(w, dec, precision, fmt);
   if (use_heap) free(limbs);
   return size;
 }

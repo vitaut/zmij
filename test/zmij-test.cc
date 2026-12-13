@@ -876,6 +876,21 @@ TEST(double_test, write_big_reports_true_length) {
   EXPECT_EQ(needed, expected);                // true length, > capacity
 }
 
+#if defined(__cpp_lib_is_constant_evaluated) && ZMIJ_USE_CONSTEXPR
+// Precision formatting is usable in constant evaluation.
+constexpr auto general_equals(double value, int precision, const char* expected)
+    -> bool {
+  char buf[64] = {};
+  char* end = zmij::write_general(buf, sizeof(buf), value, precision);
+  int i = 0;
+  for (; buf + i != end; ++i) {
+    if (buf[i] != expected[i]) return false;
+  }
+  return expected[i] == '\0';
+}
+static_assert(general_equals(1e23, 21, "9.99999999999999916114e+22"), "");
+#endif
+
 #if ZMIJ_USE_LONG_DOUBLE
 TEST(long_double_test, to_decimal) {
   using limits = std::numeric_limits<long double>;
