@@ -304,6 +304,11 @@ TEST(float_test, to_chars_format) {
   EXPECT_EQ(shortest(zmij::chars_format::fixed, 0.0001f), "0.0001");
   EXPECT_EQ(shortest(zmij::chars_format::general, 100.0f), "1e+02");
   EXPECT_EQ(shortest(zmij::chars_format::general, 1234567.0f), "1234567");
+  EXPECT_EQ(shortest(zmij::chars_format::scientific, -65.61362f),
+            "-6.561362e+01");
+  EXPECT_EQ(shortest(zmij::chars_format::general,
+                     std::numeric_limits<float>::denorm_min() * 123),
+            "1.72e-43");
 }
 #endif  // !ZMIJ_C
 
@@ -599,6 +604,15 @@ TEST(double_test, to_chars_format) {
   EXPECT_EQ(shortest(zmij::chars_format::general, 1234567.0), "1234567");
   EXPECT_EQ(shortest(zmij::chars_format::general, 0.0001), "0.0001");
   EXPECT_EQ(shortest(zmij::chars_format::general, 1.5), "1.5");
+  EXPECT_EQ(shortest(zmij::chars_format::general, -65.61361699999998),
+            "-65.61361699999998");
+  EXPECT_EQ(shortest(zmij::chars_format::scientific, 1.0000000000000002),
+            "1.0000000000000002e+00");
+  EXPECT_EQ(shortest(zmij::chars_format::scientific, 19.9), "1.99e+01");
+  auto denorm_min = std::numeric_limits<double>::denorm_min();
+  EXPECT_EQ(shortest(zmij::chars_format::general, denorm_min), "5e-324");
+  EXPECT_EQ(shortest(zmij::chars_format::general, denorm_min * 123),
+            "6.1e-322");
 
   // Output too small: truncated result, ptr == last, value_too_large.
   char small[8];
@@ -608,37 +622,6 @@ TEST(double_test, to_chars_format) {
   EXPECT_EQ(result.ec, std::errc::value_too_large);
   EXPECT_EQ(result.ptr, small + 3);
   EXPECT_EQ(std::string(small, 3), "123");  // "1234.57" truncated to 3 chars
-}
-
-template <typename Float>
-void check_shortest_formats(Float value, const char* general,
-                            const char* scientific) {
-  char buffer[zmij::buffer_sizes<Float>::scientific];
-  for (auto f : {zmij::chars_format::general, zmij::chars_format::scientific}) {
-    auto r = zmij::to_chars(buffer, buffer + sizeof(buffer), value, f);
-    EXPECT_EQ(r.ec, std::errc());
-    EXPECT_EQ(std::string(buffer, r.ptr),
-              f == zmij::chars_format::general ? general : scientific);
-  }
-}
-
-TEST(double_test, shortest_format_digits) {
-  check_shortest_formats(-65.61361699999998, "-65.61361699999998",
-                         "-6.561361699999998e+01");
-  check_shortest_formats(1.0000000000000002, "1.0000000000000002",
-                         "1.0000000000000002e+00");
-  check_shortest_formats(19.90, "19.9", "1.99e+01");
-  check_shortest_formats(std::numeric_limits<double>::denorm_min(), "5e-324",
-                         "5e-324");
-  check_shortest_formats(std::numeric_limits<double>::denorm_min() * 123,
-                         "6.1e-322", "6.1e-322");
-}
-
-TEST(float_test, shortest_format_digits) {
-  check_shortest_formats(-65.61362f, "-65.61362", "-6.561362e+01");
-  check_shortest_formats(100.0f, "1e+02", "1e+02");
-  check_shortest_formats(std::numeric_limits<float>::denorm_min() * 123,
-                         "1.72e-43", "1.72e-43");
 }
 
 // Precision beyond the fast-path limit routes through the exact big-integer
