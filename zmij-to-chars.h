@@ -93,7 +93,6 @@ template <typename Float>
 inline auto write_significand(char* end, uint64_t value,
                               int& num_digits) noexcept -> char* {
   using traits = float_traits<Float>;
-  constexpr int width = traits::max_digits10;
   constexpr uint64_t threshold =
       traits::num_bits == 32 ? uint64_t(1e8) : uint64_t(1e16);
   assert(value != 0 && value < threshold * 10);
@@ -104,7 +103,7 @@ inline auto write_significand(char* end, uint64_t value,
     num_digits = 1;
     return end - 1;
   }
-  char* first = end - width;
+  char* first = end - traits::max_digits10;
   int hi_digits = write_padded_digits(first, sig / 10);
   char* trimmed_end = last ? end : first + hi_digits;
   // Normal significands usually have at most one leading zero in this field.
