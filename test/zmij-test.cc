@@ -803,6 +803,7 @@ TEST(double_test, write_big) {
                            1e300,
                            1e-300,
                            9.999999999999999e22,
+                           9.6e-19,  // %.19f keeps one digit, 9, and carries
                            1.7976931348623157e308,   // DBL_MAX
                            2.2250738585072014e-308,  // smallest normal
                            5e-324};                  // smallest subnormal
