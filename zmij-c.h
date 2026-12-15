@@ -7,6 +7,7 @@
 #ifndef ZMIJ_C_H_
 #define ZMIJ_C_H_
 
+#include <limits.h>   // INT_MAX
 #include <stdbool.h>  // bool
 #include <stddef.h>   // size_t
 #include <stdint.h>   // uint64_t
@@ -42,7 +43,7 @@ typedef struct zmij_decimal {
   bool negative;
 } zmij_decimal;
 
-enum { zmij_nonfinite_exp = 2147483647 };
+enum { zmij_nonfinite_exp = INT_MAX };
 
 /// Converts `value` into the shortest correctly rounded decimal
 /// representation, as a number rather than text. Usage:

@@ -167,6 +167,16 @@ template <typename Float> void check_powers_of_two() {
       if (value == 0) continue;  // below denorm_min
       EXPECT_EQ(to_shortest(value), dragonbox_shortest(value))
           << "near 2**" << exp;
+      // Dragonbox removes trailing zeros from the significand.
+      auto dec = zmij::to_decimal(value);
+      while (dec.sig % 10 == 0) {
+        dec.sig /= 10;
+        ++dec.exp;
+      }
+      auto ref = jkj::dragonbox::to_decimal(value);
+      EXPECT_EQ(dec.sig, ref.significand) << "near 2**" << exp;
+      EXPECT_EQ(dec.exp, ref.exponent) << "near 2**" << exp;
+      EXPECT_FALSE(dec.negative);
     }
   }
 }
@@ -248,7 +258,6 @@ TEST(float_test, to_chars) {
   EXPECT_EQ(result.ptr, small + 2);
   EXPECT_EQ(std::string(small, sizeof(small)), "1.?");
 }
-
 
 TEST(float_test, to_chars_format) {
   char buffer[zmij::buffer_sizes<float>::fixed];
@@ -517,36 +526,6 @@ TEST(double_test, boundaries) {
 #endif  // !ZMIJ_C && defined(__SIZEOF_INT128__)
 
 TEST(double_test, powers_of_two) { check_powers_of_two<double>(); }
-
-// to_decimal must agree with the shortest text output near every power of
-// two: same digits (trailing zeros dropped) and a value that round-trips.
-TEST(double_test, to_decimal_powers_of_two) {
-  using limits = std::numeric_limits<double>;
-  for (int e = limits::min_exponent - limits::digits; e < limits::max_exponent;
-       ++e) {
-    double pow2 = std::ldexp(1.0, e);
-    for (double value : {std::nextafter(pow2, 0.0), pow2,
-                         std::nextafter(pow2, limits::infinity())}) {
-      if (value == 0) continue;  // below denorm_min
-      zmij::dec_fp<> dec = zmij::to_decimal(value);
-      ASSERT_NE(dec.exp, zmij::nonfinite_exp);
-      EXPECT_FALSE(dec.negative);
-      std::string digits = std::to_string(dec.sig);
-      while (digits.size() > 1 && digits.back() == '0') digits.pop_back();
-      // The significant digits of the shortest text, without the point,
-      // the exponent and leading or trailing zeros.
-      std::string text = to_shortest(value), text_digits;
-      for (char c : text.substr(0, text.find('e')))
-        if (c != '.') text_digits += c;
-      text_digits.erase(0, text_digits.find_first_not_of('0'));
-      while (text_digits.size() > 1 && text_digits.back() == '0')
-        text_digits.pop_back();
-      EXPECT_EQ(digits, text_digits) << "near 2**" << e;
-      std::string sci = std::to_string(dec.sig) + "e" + std::to_string(dec.exp);
-      EXPECT_EQ(strtod(sci.c_str(), nullptr), value) << "near 2**" << e;
-    }
-  }
-}
 
 TEST(double_test, fixed_with_zeros) {
   EXPECT_EQ(to_shortest(43210.0), "43210");
