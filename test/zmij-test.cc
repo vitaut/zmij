@@ -689,6 +689,17 @@ TEST(double_test, to_chars_format) {
   EXPECT_EQ(std::string(small, 3), "123");  // "1234.57" truncated to 3 chars
 }
 
+// A huge hex precision pads with zeros instead of overflowing.
+TEST(double_test, to_chars_hex_huge_precision) {
+  char buf[8];
+  for (int precision : {1 << 29, std::numeric_limits<int>::max()}) {
+    auto r = zmij::to_chars(buf, buf + sizeof(buf), 1.5,
+                            zmij::chars_format::hex, precision);
+    EXPECT_EQ(r.ec, std::errc::value_too_large);
+    EXPECT_EQ(std::string(buf, r.ptr), "1.800000") << precision;
+  }
+}
+
 // Precision beyond the fast-path limit routes through the exact big-integer
 // writer and still matches printf, with truncation reported as before.
 TEST(double_test, to_chars_large_precision) {
@@ -901,6 +912,18 @@ TEST(double_test, write_big_truncated) {
   EXPECT_EQ(std::string(buf, end), "1.500");  // first 5 of 1.5000...
   EXPECT_EQ(end, buf + 5);
   EXPECT_EQ(buf[5], '?');
+}
+
+// A precision near INT_MAX pads with zeros instead of overflowing.
+TEST(double_test, write_big_huge_precision) {
+  const int max_int = std::numeric_limits<int>::max();
+  char buf[8];
+  char* end = zmij::write_scientific(buf, sizeof(buf), 1.5, max_int);
+  EXPECT_EQ(std::string(buf, end), "1.500000");
+  end = zmij::write_fixed(buf, sizeof(buf), 1.5, max_int);
+  EXPECT_EQ(std::string(buf, end), "1.500000");
+  end = zmij::write_fixed(buf, sizeof(buf), 1e300, max_int - 100);
+  EXPECT_EQ(std::string(buf, end), "10000000");
 }
 
 #if !ZMIJ_C

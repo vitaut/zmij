@@ -2520,7 +2520,10 @@ static size_t write_big(writer* w, bigint num, int bin_exp, int precision,
 
     // Significant digits to keep: precision for %g. For %e/%f it counts
     // fractional digits, so add one leading digit; %f adds lead_exp more.
-    int max_digits = precision + !general + (fixed ? lead_exp : 0);
+    // Computed in 64 bits and capped at the exact digit count, so that a
+    // precision near INT_MAX doesn't overflow.
+    int64_t keep = (int64_t)precision + !general + (fixed ? lead_exp : 0);
+    int max_digits = keep < num_digits ? (int)keep : num_digits;
     // Round to max_digits significant digits, ties to even.
     if (max_digits < 1) {
       // |value| < 10**-precision: rounds to 0, or up to 10**-precision when the
