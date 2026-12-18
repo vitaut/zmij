@@ -202,7 +202,10 @@ typedef struct {
 #endif
 
 #if ZMIJ_USE_INT128
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
 typedef unsigned __int128 uint128_t;
+#pragma GCC diagnostic pop
 #else
 typedef uint128 uint128_t;
 #endif  // ZMIJ_USE_INT128
