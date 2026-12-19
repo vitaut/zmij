@@ -45,10 +45,9 @@ typedef struct zmij_decimal {
 
 enum { zmij_nonfinite_exp = INT_MAX };
 
-/// Converts `value` into the shortest correctly rounded decimal
-/// representation, as a number rather than text. Usage:
+/// Converts `value` into the shortest correctly rounded decimal representation.
+/// Usage:
 ///   zmij_decimal dec = zmij_to_decimal(6.62607015e-34);
-///   // dec.sig == 66260701500000000, dec.exp == -50, dec.negative == false
 zmij_decimal zmij_to_decimal(double value);
 zmij_decimal zmij_to_decimal_f(float value);
 

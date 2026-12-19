@@ -33,20 +33,13 @@ template <> struct buffer_sizes<double> {
   static const size_t hex = zmij_double_hex_buffer_size;
 };
 
-template <typename Sig = uint64_t> struct dec_fp {
-  Sig sig;
-  int exp;
-  bool negative;
-};
 enum { nonfinite_exp = zmij_nonfinite_exp };
 
-auto to_decimal(double value) noexcept -> dec_fp<> {
-  zmij_decimal dec = zmij_to_decimal(value);
-  return {dec.sig, dec.exp, dec.negative};
+auto to_decimal(double value) noexcept -> zmij_decimal {
+  return zmij_to_decimal(value);
 }
-auto to_decimal(float value) noexcept -> dec_fp<> {
-  zmij_decimal dec = zmij_to_decimal_f(value);
-  return {dec.sig, dec.exp, dec.negative};
+auto to_decimal(float value) noexcept -> zmij_decimal {
+  return zmij_to_decimal_f(value);
 }
 
 auto write(char* out, size_t n, double value) noexcept -> char* {
@@ -169,6 +162,7 @@ template <typename Float> void check_powers_of_two() {
           << "near 2**" << exp;
       // Dragonbox removes trailing zeros from the significand.
       auto dec = zmij::to_decimal(value);
+      ASSERT_NE(dec.sig, 0) << "near 2**" << exp;
       while (dec.sig % 10 == 0) {
         dec.sig /= 10;
         ++dec.exp;
@@ -313,7 +307,7 @@ TEST(float_test, to_chars_format) {
 #endif  // !ZMIJ_C
 
 TEST(float_test, to_decimal) {
-  zmij::dec_fp<> dec = zmij::to_decimal(6.62607e-34f);
+  auto dec = zmij::to_decimal(6.62607e-34f);
   EXPECT_EQ(dec.sig, 66260700);
   EXPECT_EQ(dec.exp, -41);
   EXPECT_EQ(dec.negative, false);
@@ -683,7 +677,7 @@ TEST(double_test, to_chars_large_precision) {
 #endif  // !ZMIJ_C
 
 TEST(double_test, to_decimal) {
-  zmij::dec_fp<> dec = zmij::to_decimal(6.62607015e-34);
+  auto dec = zmij::to_decimal(6.62607015e-34);
   EXPECT_EQ(dec.sig, 66260701500000000);
   EXPECT_EQ(dec.exp, -50);
   EXPECT_EQ(dec.negative, false);

@@ -4,9 +4,7 @@
 // Distributed under the MIT license (see LICENSE) or alternatively
 // the Boost Software License, Version 1.0.
 
-#if __has_include("zmij-c.h")
-#  include "zmij-c.h"
-#endif
+#include "zmij-c.h"
 
 #include <assert.h>   // assert
 #include <float.h>    // DBL_MANT_DIG
