@@ -126,8 +126,12 @@ taking the best of 3 runs.
   framework
 * [Beef](https://github.com/beefytech/Beef): a performance-oriented compiled
   programming language
+* [Bun](https://github.com/oven-sh/bun): a popular JavaScript runtime, via
+  JavaScriptCore
 * [ClickHouse](https://github.com/ClickHouse/ClickHouse): a real-time analytics
   database management system
+* [Firefox](https://github.com/mozilla-firefox/firefox): a major web browser and
+  JavaScript engine
 * [{fmt}](https://github.com/fmtlib/fmt): a modern formatting library
 * [Glaze](https://github.com/stephenberry/glaze): a fast serialization and
   reflection library for C++
@@ -136,6 +140,8 @@ taking the best of 3 runs.
 * [MoarVM](https://github.com/MoarVM/MoarVM): a virtual machine built for
   Rakudo, the Raku compiler
 * [nlohmann/json](https://github.com/nlohmann/json): JSON for Modern C++
+* [simdjson](https://github.com/simdjson/simdjson): a leading high-performance
+  C++ JSON library
 * [Smithy Java](https://github.com/smithy-lang/smithy-java): a Smithy code
   generator for Java
 * [WebKit](https://github.com/WebKit/WebKit): the browser engine used by Safari
