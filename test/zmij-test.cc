@@ -84,7 +84,7 @@ auto write_hex(char* out, size_t n, float value) noexcept -> char* {
 #include <gtest/gtest.h>
 #include <stdint.h>  // uint64_t
 #include <stdio.h>   // snprintf
-#include <stdlib.h>  // atoi, strtold
+#include <stdlib.h>  // atoi, strtod, strtof, strtold
 
 #include <cmath>   // std::ldexp, std::isinf
 #include <limits>  // std::numeric_limits
@@ -296,6 +296,16 @@ TEST(float_test, to_chars_format) {
   EXPECT_EQ(shortest(zmij::chars_format::hex, 1.5f), "1.8p+0");
   EXPECT_EQ(shortest(zmij::chars_format::scientific, 1.5f), "1.5e+00");
   EXPECT_EQ(shortest(zmij::chars_format::fixed, 0.0001f), "0.0001");
+  // Fixed output of a power of two must round-trip like the other formats.
+  EXPECT_EQ(shortest(zmij::chars_format::fixed, 0x1p-96f),
+            "0.000000000000000000000000000012621775");
+  for (int e = -149; e <= 127; ++e) {
+    float value = std::ldexp(1.0f, e);
+    EXPECT_EQ(
+        strtof(shortest(zmij::chars_format::fixed, value).c_str(), nullptr),
+        value)
+        << "e=" << e;
+  }
   EXPECT_EQ(shortest(zmij::chars_format::general, 100.0f), "1e+02");
   EXPECT_EQ(shortest(zmij::chars_format::general, 1234567.0f), "1234567");
   EXPECT_EQ(shortest(zmij::chars_format::scientific, -65.61362f),
@@ -614,6 +624,17 @@ TEST(double_test, to_chars_format) {
   EXPECT_EQ(shortest(zmij::chars_format::hex, 1.5), "1.8p+0");
   EXPECT_EQ(shortest(zmij::chars_format::scientific, 1.5), "1.5e+00");
   EXPECT_EQ(shortest(zmij::chars_format::fixed, 1.5), "1.5");
+  // 2^-24 is 5.9604644775390625e-08; rounding that to 23 places gives
+  // ...062, which reads back as a different double. The shortest is ...063.
+  EXPECT_EQ(shortest(zmij::chars_format::fixed, 0x1p-24),
+            "0.00000005960464477539063");
+  for (int e = -1074; e <= 1023; ++e) {
+    double value = std::ldexp(1.0, e);
+    EXPECT_EQ(
+        strtod(shortest(zmij::chars_format::fixed, value).c_str(), nullptr),
+        value)
+        << "e=" << e;
+  }
 
   // `general` without precision follows the printf %g rule with the precision
   // set to the shortest significant-digit count, as the standard requires:
@@ -1100,6 +1121,13 @@ TEST(long_double_test, to_chars_format) {
   EXPECT_EQ(shortest(zmij::chars_format::hex, 1.5L), "1.8p+0");
   EXPECT_EQ(shortest(zmij::chars_format::scientific, 1.5L), "1.5e+00");
   EXPECT_EQ(shortest(zmij::chars_format::fixed, 0.0001L), "0.0001");
+  for (int e = -1100; e <= 1100; ++e) {
+    long double value = std::ldexp(1.0L, e);
+    EXPECT_EQ(
+        strtold(shortest(zmij::chars_format::fixed, value).c_str(), nullptr),
+        value)
+        << "e=" << e;
+  }
   EXPECT_EQ(shortest(zmij::chars_format::general, 100.0L), "1e+02");
   EXPECT_EQ(shortest(zmij::chars_format::general, 1234567.0L), "1234567");
 
