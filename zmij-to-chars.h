@@ -34,18 +34,6 @@ inline auto divmod10(uint64_t& x) noexcept -> uint64_t {
   return r;
 }
 
-// Removes trailing decimal zeros from `dec`, increasing its exponent so that
-// sig * 10^exp is unchanged.
-template <typename Sig>
-inline void remove_trailing_zeros(dec_fp<Sig>& dec) noexcept {
-  for (;;) {
-    Sig q = dec.sig;
-    if (q == Sig(0) || divmod10(q) != 0) break;
-    dec.sig = q;
-    ++dec.exp;
-  }
-}
-
 // Returns the std::to_chars-style result of writing `size` chars into
 // [`first`, `last`): the past-the-end pointer, or {last, value_too_large} if
 // `size` exceeds the capacity and the output was truncated.
@@ -235,33 +223,23 @@ auto to_chars(char* first, char* last, Float value, chars_format fmt)
   if (fmt == chars_format::hex)
     return to_chars_hex(first, last, value, /*precision=*/-1);
   if (fmt == chars_format::fixed) {
-    // An integral shortest form goes through the precision writer with no
-    // fractional digits, which prints the exact integer part like
-    // std::to_chars fixed.
     auto dec = zmij::to_decimal(value);
-    int precision = 0;
-    if (dec.exp != nonfinite_exp) {
-      remove_trailing_zeros(dec);
-      precision = dec.exp < 0 ? -dec.exp : 0;
-    }
-    if (precision == 0) return to_chars(first, last, value, fmt, precision);
-    // Write the shortest digits themselves: rounding the exact value to
-    // `precision` places can give a neighbor that doesn't round-trip when the
-    // value is a power of two (e.g. 0x1p-24 would end in ...062, not ...063).
+    if (dec.exp == nonfinite_exp || dec.sig == 0)
+      return to_chars(first, last, value, fmt, 0);
     char buf[40];
     char* end = buf + sizeof(buf);
     int num_digits = 0;
     const char* digits = write_significand<Float>(end, dec.sig, num_digits);
-    int lead_exp = dec.exp + num_digits - 1;  // < num_digits - 1 here
+    int lead_exp = dec.exp + int(end - digits) - 1;
+    // The precision writer prints the exact integer part like std::to_chars.
+    if (lead_exp >= num_digits - 1) return to_chars(first, last, value, fmt, 0);
+    // Rounding the exact value to this many places instead may not round-trip
+    // for a power of two, e.g. 0x1p-24.
     writer w = {first, last, 0};
     if (dec.negative) w.write('-');
-    if (lead_exp < 0) w.write('0');
-    for (int i = 0; i <= lead_exp; ++i) w.write(digits[i]);
-    w.write('.');
-    for (int z = lead_exp; z < -1; ++z) w.write('0');
-    for (int i = lead_exp < 0 ? 0 : lead_exp + 1; i < num_digits; ++i)
-      w.write(digits[i]);
-    return to_chars_end(first, last, w.count);
+    size_t size = write_number(w, digits, num_digits, lead_exp, /*fixed=*/true,
+                               num_digits - lead_exp - 1, 0);
+    return to_chars_end(first, last, size);
   }
   size_t cap = size_t(last - first);
   char buffer[buffer_sizes<Float>::scientific];
