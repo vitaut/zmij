@@ -365,7 +365,13 @@ static inline bool double_is_negative(double_sig_type bits) {
   return bits >> (double_num_bits - 1);
 }
 static inline double_sig_type double_get_sig(double_sig_type bits) {
-  return bits & (double_implicit_bit - 1);
+  double_sig_type mask = double_implicit_bit - 1;
+  // Clang with BMI2 masks with BZHI and loads its bit count with an 8-bit move
+  // that depends on the register's previous value (llvm/llvm-project#34055).
+#if defined(__clang__) && defined(__BMI2__) && ZMIJ_X86_64
+  ZMIJ_ASM(("" : "+r"(mask)));
+#endif
+  return bits & mask;
 }
 static int64_t double_get_exp(double_sig_type bits) {
   return (int64_t)((bits << 1) >> (double_num_sig_bits + 1));

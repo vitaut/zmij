@@ -501,7 +501,18 @@ template <typename Float> struct float_traits : std::numeric_limits<Float> {
   static constexpr auto is_negative(sig_type bits) noexcept -> bool {
     return ((bits >> (num_bits - 1)) & 1) != 0;
   }
-  static constexpr auto get_sig(sig_type bits) noexcept -> sig_type {
+  static ZMIJ_CONSTEXPR20 auto get_sig(sig_type bits) noexcept -> sig_type {
+#if defined(__clang__) && defined(__BMI2__)
+    // Clang masks 33 to 63 bits with BZHI, loading the bit count with an 8-bit
+    // move that depends on the register's previous value, often the caller's
+    // last result (llvm/llvm-project#34055).
+    if (ZMIJ_X86_64 && num_sig_bits > 32 && num_sig_bits < 64 &&
+        !is_constant_evaluated()) {
+      auto mask = uint64_t(implicit_bit - 1);
+      ZMIJ_ASM(("" : "+r"(mask)));
+      return bits & sig_type(mask);
+    }
+#endif
     return bits & (implicit_bit - 1);
   }
   static constexpr auto get_exp(sig_type bits) noexcept -> int64_t {
