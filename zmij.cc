@@ -1702,40 +1702,34 @@ auto write_hex(char* out, size_t n, Float value, int precision,
   writer w = {out, out + n, 0};
   if (traits::is_negative(bits)) w.write('-');
 
-  bool zero = false;
   if ZMIJ_UNLIKELY (!traits::is_normal(bin_exp)) {
     if (bin_exp != 0) return w.write(bin_sig != 0 ? "nan" : "inf", 3);
-    zero = bin_sig == 0;
-    if (zero)
-      bin_exp = traits::exp_bias;  // This cancels to 0 below.
-    else
-      normalize<Float>(bin_sig, bin_exp);
+    // Zero has exponent 0 and subnormals the minimum one.
+    bin_exp = bin_sig == 0 ? traits::exp_bias : 1;
+  } else {
+    bin_sig = bin_sig | traits::implicit_bit;
   }
   bin_exp -= traits::exp_bias;
 
-  // Left-align the fraction so hex digits can be read off the top.
+  // Put the leading digit in the top nibble and the fraction below it, so hex
+  // digits can be read off the top and a rounding carry reaches the leading
+  // digit, e.g. 0x1.f8p+0 rounds to 0x2.0p+0 like glibc's printf.
   constexpr int width = int(sizeof(bin_sig)) * 8;
-  bin_sig = bin_sig << (width - traits::num_sig_bits);
+  bin_sig = bin_sig << (width - 4 - traits::num_sig_bits);
 
-  // Round to `precision` hex digits (ties to even). A carry out of all kept
-  // bits propagates into the leading digit, which for a normalized value just
-  // increments the binary exponent.
+  // Round to `precision` hex digits, ties to even: bias by (half - 1 + lsb)
+  // then truncate, where lsb is the low bit of the retained part.
   int keep = precision * 4;
   if (keep < traits::num_sig_bits) {
-    int drop = width - keep;
+    int drop = width - 4 - keep;
     auto half = decltype(bin_sig)(1) << (drop - 1);
-    // Round to nearest, ties to even: bias by (half - 1 + lsb) then truncate,
-    // where lsb is the retained part's low bit. A tie rounds up only when lsb
-    // is set (odd); for precision 0 that bit is the implicit, odd leading 1.
-    auto lsb = keep == 0 ? 1 : (bin_sig >> drop) & 1;
-    auto before = bin_sig;
-    bin_sig = bin_sig + (half - 1 + lsb);
-    if (bin_sig < before) ++bin_exp;
-    bin_sig = keep == 0 ? 0 : (bin_sig >> drop) << drop;
+    auto lsb = (bin_sig >> drop) & 1;
+    bin_sig = ((bin_sig + (half - 1 + lsb)) >> drop) << drop;
   }
 
   if (prefix) w.write("0x", 2);
-  w.write(char('0' + !zero));
+  w.write("0123456789abcdef"[uint64_t(bin_sig >> (width - 4))]);
+  bin_sig = bin_sig << 4;
 
   if (precision > 0) {
     w.write('.');
@@ -1778,6 +1772,8 @@ template auto write_fixed(char* buffer, double value, int precision) noexcept
 
 template auto write_hex(char* buffer, double value, bool prefix) noexcept
     -> char*;
+template auto write_hex(char* out, size_t n, float value, int precision,
+                        bool prefix) noexcept -> size_t;
 template auto write_hex(char* out, size_t n, double value, int precision,
                         bool prefix) noexcept -> size_t;
 

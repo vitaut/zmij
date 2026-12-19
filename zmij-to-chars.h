@@ -70,10 +70,6 @@ auto to_chars_hex(char* first, char* last, Float value, int precision)
   }
   return to_chars_end(first, last, size);
 }
-inline auto to_chars_hex(char* first, char* last, float value, int precision)
-    -> to_chars_result {
-  return to_chars_hex(first, last, double(value), precision);
-}
 
 // Writes the significand right-aligned at end and returns its first digit.
 // num_digits excludes trailing zeros. The full length is end - first.
@@ -322,7 +318,7 @@ inline auto to_chars(char* first, char* last, long_double value,
 inline auto to_chars(char* first, char* last, float value, chars_format fmt,
                      int precision) -> to_chars_result {
   return fmt == chars_format::hex
-             ? detail::to_chars_hex(first, last, double(value), precision)
+             ? detail::to_chars_hex(first, last, value, precision)
              : detail::to_chars(first, last, value, fmt, precision);
 }
 inline auto to_chars(char* first, char* last, double value, chars_format fmt,

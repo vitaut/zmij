@@ -32,6 +32,7 @@ char* zmij_detail_write_fixed_f(float value, char* buffer, int precision);
 char* zmij_detail_write_fixed(double value, char* buffer, int precision);
 size_t zmij_detail_write_fixed_big(char* out, size_t n, double value,
                                    int precision);
+char* zmij_detail_write_hex_f(float value, char* buffer);
 char* zmij_detail_write_hex(double value, char* buffer);
 
 // A decimal floating-point number (negative ? -1 : 1) * sig * pow(10, exp).
@@ -217,6 +218,8 @@ ZMIJ_API char* zmij_write_fixed_f(char* out, size_t n, float value,
 
 /// Writes `value` in hexadecimal floating-point notation (like printf's %a) in
 /// its shortest form (e.g. -0x1.8p+1) to `out`, without a null terminator.
+/// Subnormals have a leading 0 and the minimum exponent, like glibc's printf
+/// and std::to_chars (e.g. 0x0.0000000000001p-1022).
 ///
 /// Returns a pointer past the last character written; if the representation
 /// exceeds `n` characters, only the first `n` are written.
@@ -232,9 +235,9 @@ ZMIJ_API char* zmij_write_hex(char* out, size_t n, double value) {
 
 ZMIJ_API char* zmij_write_hex_f(char* out, size_t n, float value) {
   if (n >= zmij_float_hex_buffer_size)
-    return zmij_detail_write_hex((double)value, out);
+    return zmij_detail_write_hex_f(value, out);
   char buffer[zmij_float_hex_buffer_size];
-  size_t size = zmij_detail_write_hex((double)value, buffer) - buffer;
+  size_t size = zmij_detail_write_hex_f(value, buffer) - buffer;
   if (size > n) size = n;
   memcpy(out, buffer, size);
   return out + size;

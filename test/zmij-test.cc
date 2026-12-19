@@ -294,6 +294,19 @@ TEST(float_test, to_chars_format) {
     return std::string(buffer, r.ptr);
   };
   EXPECT_EQ(shortest(zmij::chars_format::hex, 1.5f), "1.8p+0");
+  // Like std::to_chars, float subnormals keep the float's minimum exponent
+  // rather than being widened to double.
+  auto float_denorm_min = std::numeric_limits<float>::denorm_min();
+  EXPECT_EQ(shortest(zmij::chars_format::hex, float_denorm_min),
+            "0.000002p-126");
+  result = zmij::to_chars(buffer, buffer + sizeof(buffer), 0x0.8p-126f,
+                          zmij::chars_format::hex, 1);
+  EXPECT_EQ(result.ec, std::errc());
+  EXPECT_EQ(std::string(buffer, result.ptr), "0.8p-126");
+  result = zmij::to_chars(buffer, buffer + sizeof(buffer), 0x1.f8p+0f,
+                          zmij::chars_format::hex, 1);
+  EXPECT_EQ(result.ec, std::errc());
+  EXPECT_EQ(std::string(buffer, result.ptr), "2.0p+0");
   EXPECT_EQ(shortest(zmij::chars_format::scientific, 1.5f), "1.5e+00");
   EXPECT_EQ(shortest(zmij::chars_format::fixed, 0.0001f), "0.0001");
   // Fixed output of a power of two must round-trip like the other formats.
@@ -608,6 +621,17 @@ TEST(double_test, to_chars_format) {
   EXPECT_EQ(fmt(zmij::chars_format::hex, 0, -2.0), "-1p+1");
   EXPECT_EQ(fmt(zmij::chars_format::hex, 6, 0.0), "0.000000p+0");
   EXPECT_EQ(fmt(zmij::chars_format::hex, -1, 1.5), "1.8p+0");  // shortest
+  // Rounding carries into the leading digit instead of the exponent, and ties
+  // round to an even last digit, which may be the leading one.
+  EXPECT_EQ(fmt(zmij::chars_format::hex, 1, 0x1.f8p+0), "2.0p+0");
+  EXPECT_EQ(fmt(zmij::chars_format::hex, 1, 0x1.e8p+0), "1.ep+0");
+  EXPECT_EQ(fmt(zmij::chars_format::hex, 0, 1.5), "2p+0");
+  // Subnormals keep the leading 0 and the minimum exponent when rounded.
+  EXPECT_EQ(fmt(zmij::chars_format::hex, 0, 0x0.8p-1022), "0p-1022");
+  EXPECT_EQ(fmt(zmij::chars_format::hex, 1,
+                std::numeric_limits<double>::min() -
+                    std::numeric_limits<double>::denorm_min()),
+            "1.0p-1022");
   EXPECT_EQ(fmt(zmij::chars_format::hex, 6,
                 std::numeric_limits<double>::infinity()),
             "inf");
@@ -1110,6 +1134,14 @@ TEST(long_double_test, to_chars_format) {
   EXPECT_EQ(hex(10, 1.5L), "1.8000000000p+0");
   EXPECT_EQ(hex(0, 1024.0L), "1p+10");
   EXPECT_EQ(hex(-1, 1.5L), "1.8p+0");  // shortest
+  EXPECT_EQ(hex(0, 1.9L), "2p+0");     // carry into the leading digit
+  if (LDBL_MANT_DIG == 64) {
+    EXPECT_EQ(hex(-1, std::numeric_limits<long double>::denorm_min()),
+              "0.0000000000000002p-16382");
+  } else if (LDBL_MANT_DIG == 113) {
+    EXPECT_EQ(hex(-1, std::numeric_limits<long double>::denorm_min()),
+              "0.0000000000000000000000000001p-16382");
+  }
 
   // Format without precision writes the shortest round-tripping form (same %g
   // rule as double; see double_test.to_chars_format).
@@ -1242,7 +1274,7 @@ TEST(long_double_test, write_shortest) {
 // Double-exact values so the expected output is the same whether long double
 // is x87 80-bit, IEEE binary128, or plain double. This is not compared against
 // snprintf's %La: glibc's 80-bit %La uses a non-leading-1 form (e.g. "0xcp-3"
-// for 1.5), whereas write_hex always normalizes to a leading 0x1.
+// for 1.5), whereas write_hex writes a leading 0x1 for normal values.
 TEST(long_double_test, write_hex) {
   EXPECT_EQ(to_hex(1.5L), "0x1.8p+0");
   EXPECT_EQ(to_hex(-2.0L), "-0x1p+1");
@@ -1331,6 +1363,11 @@ TEST(float_test, write_hex) {
   EXPECT_EQ(to_hex(0.1f), "0x1.99999ap-4");
   EXPECT_EQ(to_hex(0.0f), "0x0p+0");
   EXPECT_EQ(to_hex(-0.0f), "-0x0p+0");
+  EXPECT_EQ(to_hex(std::numeric_limits<float>::denorm_min()),
+            "0x0.000002p-126");
+  EXPECT_EQ(to_hex(-(std::numeric_limits<float>::min() -
+                     std::numeric_limits<float>::denorm_min())),
+            "-0x0.fffffep-126");
   EXPECT_EQ(to_hex(std::numeric_limits<float>::infinity()), "inf");
   EXPECT_EQ(to_hex(std::numeric_limits<float>::quiet_NaN()), "nan");
 }
@@ -1344,11 +1381,13 @@ TEST(double_test, write_hex) {
   EXPECT_EQ(to_hex(-0.0), "-0x0p+0");
   // Shortest form: trailing zero nibbles are dropped.
   EXPECT_EQ(to_hex(3.14159265358979), "0x1.921fb54442d11p+1");
-  // Subnormals are normalized to a leading 0x1, matching printf's %a.
-  EXPECT_EQ(to_hex(std::numeric_limits<double>::denorm_min()), "0x1p-1074");
-  EXPECT_EQ(to_hex(std::numeric_limits<double>::min() -
-                   std::numeric_limits<double>::denorm_min()),
-            "0x1.ffffffffffffep-1023");
+  // Subnormals have a leading 0 and the minimum exponent, matching glibc's %a
+  // and std::to_chars.
+  EXPECT_EQ(to_hex(std::numeric_limits<double>::denorm_min()),
+            "0x0.0000000000001p-1022");
+  EXPECT_EQ(to_hex(-(std::numeric_limits<double>::min() -
+                     std::numeric_limits<double>::denorm_min())),
+            "-0x0.fffffffffffffp-1022");
   EXPECT_EQ(to_hex(std::numeric_limits<double>::infinity()), "inf");
   EXPECT_EQ(to_hex(std::numeric_limits<double>::quiet_NaN()), "nan");
 }

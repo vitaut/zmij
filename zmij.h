@@ -1238,19 +1238,16 @@ ZMIJ_CONSTEXPR20 auto write_hex(char* buffer, Float value,
   *buffer = '-';
   buffer += traits::is_negative(bits);
 
-  bool zero = false;
-  if ZMIJ_UNLIKELY (!traits::is_normal(bin_exp)) {
+  bool normal = traits::is_normal(bin_exp);
+  if ZMIJ_UNLIKELY (!normal) {
     if (bin_exp != 0) return write_inf_nan(buffer, bin_sig != 0);
-    zero = bin_sig == 0;
-    if (zero)
-      bin_exp = traits::exp_bias;  // This cancels to 0 below.
-    else
-      normalize<Float>(bin_sig, bin_exp);
+    // Zero has exponent 0 and subnormals the minimum one.
+    bin_exp = bin_sig == 0 ? traits::exp_bias : 1;
   }
   bin_exp -= traits::exp_bias;
 
   if (prefix) buffer = write2(buffer, '0', 'x');
-  *buffer++ = char('0' + !zero);
+  *buffer++ = char('0' + normal);
 
   constexpr int width = int(sizeof(bin_sig)) * 8;
   bin_sig = bin_sig << (width - traits::num_sig_bits);
@@ -1613,6 +1610,8 @@ inline auto write_fixed(char* out, size_t n, long_double value,
 
 /// Writes `value` in hexadecimal floating-point notation (like printf's %a) in
 /// its shortest form (e.g. -0x1.8p+1) to `out`, without a null terminator.
+/// Subnormals have a leading 0 and the minimum exponent, like glibc's printf
+/// and std::to_chars (e.g. 0x0.0000000000001p-1022).
 ///
 /// Returns a pointer past the last character written; if the representation
 /// exceeds `n` characters, only the first `n` are written.
@@ -1625,7 +1624,9 @@ inline ZMIJ_CONSTEXPR20 auto write_hex(char* out, size_t n,
 
 inline ZMIJ_CONSTEXPR20 auto write_hex(char* out, size_t n,
                                        float value) noexcept -> char* {
-  return write_hex(out, n, double(value));
+  char buffer[buffer_sizes<float>::hex];
+  if (n >= sizeof(buffer)) return detail::write_hex(out, value);
+  return detail::copy_clamped(out, n, buffer, detail::write_hex(buffer, value));
 }
 
 inline auto write_hex(char* out, size_t n, long_double value) noexcept

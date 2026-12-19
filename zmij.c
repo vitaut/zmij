@@ -2806,30 +2806,31 @@ static ZMIJ_INLINE char* do_write_fixed(double value, char* buffer,
   return buffer + total + 1;
 }
 
-static ZMIJ_INLINE char* do_write_hex(double value, char* buffer) {
-  uint64_t bits = double_to_bits(value);
-  int64_t bin_exp = double_get_exp(bits);
-  uint64_t bin_sig = double_get_sig(bits);
+// Shared implementation of the public write_hex entry points. `num_bits` is a
+// compile-time constant after ZMIJ_INLINE, so the branches on it fold away.
+static ZMIJ_INLINE char* do_write_hex(uint64_t bin_sig, int64_t bin_exp,
+                                      bool negative, char* buffer,
+                                      const int num_bits) {
+  const int exp_mask = num_bits == 64 ? double_exp_mask : float_exp_mask;
+  const int exp_bias = num_bits == 64 ? double_exp_bias : float_exp_bias;
+  const int num_sig_bits =
+      num_bits == 64 ? double_num_sig_bits : float_num_sig_bits;
 
   *buffer = '-';
-  buffer += double_is_negative(bits);
+  buffer += negative;
 
-  bool zero = false;
-  bool is_normal = (unsigned)(bin_exp - 1) < (unsigned)(double_exp_mask - 1);
+  bool is_normal = (unsigned)(bin_exp - 1) < (unsigned)(exp_mask - 1);
   if (ZMIJ_UNLIKELY(!is_normal)) {
     if (bin_exp != 0) return write_inf_nan(buffer, bin_sig != 0);
-    zero = bin_sig == 0;
-    if (zero)
-      bin_exp = double_exp_bias;  // This cancels to 0 below.
-    else
-      normalize(&bin_sig, &bin_exp, double_num_sig_bits);
+    // Zero has exponent 0 and subnormals the minimum one.
+    bin_exp = bin_sig == 0 ? exp_bias : 1;
   }
-  bin_exp -= double_exp_bias;
+  bin_exp -= exp_bias;
 
   buffer = write2(buffer, '0', 'x');
-  *buffer++ = (char)('0' + !zero);
+  *buffer++ = (char)('0' + is_normal);
 
-  bin_sig <<= 64 - double_num_sig_bits;
+  bin_sig <<= 64 - num_sig_bits;
   if (bin_sig != 0) {
     *buffer++ = '.';
     do {
@@ -3109,6 +3110,14 @@ size_t zmij_detail_write_fixed_big(char* out, size_t n, double value,
   return do_write_big(out, n, value, precision, zmij_format_fixed);
 }
 
+char* zmij_detail_write_hex_f(float value, char* buffer) {
+  uint32_t bits = float_to_bits(value);
+  return do_write_hex(float_get_sig(bits), float_get_exp(bits),
+                      float_is_negative(bits), buffer, 32);
+}
+
 char* zmij_detail_write_hex(double value, char* buffer) {
-  return do_write_hex(value, buffer);
+  uint64_t bits = double_to_bits(value);
+  return do_write_hex(double_get_sig(bits), double_get_exp(bits),
+                      double_is_negative(bits), buffer, 64);
 }
