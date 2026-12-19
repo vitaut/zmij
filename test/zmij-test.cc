@@ -33,6 +33,22 @@ template <> struct buffer_sizes<double> {
   static const size_t hex = zmij_double_hex_buffer_size;
 };
 
+template <typename Sig = uint64_t> struct dec_fp {
+  Sig sig;
+  int exp;
+  bool negative;
+};
+enum { nonfinite_exp = zmij_nonfinite_exp };
+
+auto to_decimal(double value) noexcept -> dec_fp<> {
+  zmij_decimal dec = zmij_to_decimal(value);
+  return {dec.sig, dec.exp, dec.negative};
+}
+auto to_decimal(float value) noexcept -> dec_fp<> {
+  zmij_decimal dec = zmij_to_decimal_f(value);
+  return {dec.sig, dec.exp, dec.negative};
+}
+
 auto write(char* out, size_t n, double value) noexcept -> char* {
   return zmij_write(out, n, value);
 }
@@ -151,6 +167,16 @@ template <typename Float> void check_powers_of_two() {
       if (value == 0) continue;  // below denorm_min
       EXPECT_EQ(to_shortest(value), dragonbox_shortest(value))
           << "near 2**" << exp;
+      // Dragonbox removes trailing zeros from the significand.
+      auto dec = zmij::to_decimal(value);
+      while (dec.sig % 10 == 0) {
+        dec.sig /= 10;
+        ++dec.exp;
+      }
+      auto ref = jkj::dragonbox::to_decimal(value);
+      EXPECT_EQ(dec.sig, ref.significand) << "near 2**" << exp;
+      EXPECT_EQ(dec.exp, ref.exponent) << "near 2**" << exp;
+      EXPECT_FALSE(dec.negative);
     }
   }
 }
@@ -233,32 +259,6 @@ TEST(float_test, to_chars) {
   EXPECT_EQ(std::string(small, sizeof(small)), "1.?");
 }
 
-TEST(float_test, to_decimal) {
-  zmij::dec_fp<> dec = zmij::to_decimal(6.62607e-34f);
-  EXPECT_EQ(dec.sig, 66260700);
-  EXPECT_EQ(dec.exp, -41);
-  EXPECT_EQ(dec.negative, false);
-
-  dec = zmij::to_decimal(-1.5f);
-  EXPECT_EQ(dec.sig, 15000000);
-  EXPECT_EQ(dec.exp, -7);
-  EXPECT_EQ(dec.negative, true);
-
-  dec = zmij::to_decimal(-0.0f);
-  EXPECT_EQ(dec.sig, 0);
-  EXPECT_EQ(dec.exp, 0);
-  EXPECT_EQ(dec.negative, true);
-
-  uint32_t garlic = 0;
-  memcpy(&garlic, "🧄", 4);
-  uint32_t bits = 0x7F800000 | (garlic & 0x7FFFFF);
-  float garlic_nan = 0;
-  memcpy(&garlic_nan, &bits, sizeof(bits));
-  dec = zmij::to_decimal(garlic_nan);
-  EXPECT_EQ(dec.exp, zmij::nonfinite_exp);
-  EXPECT_EQ(dec.sig, garlic & 0x7FFFFF);
-}
-
 TEST(float_test, to_chars_format) {
   char buffer[zmij::buffer_sizes<float>::fixed];
   auto result = zmij::to_chars(buffer, buffer + sizeof(buffer), 1.5f,
@@ -311,6 +311,32 @@ TEST(float_test, to_chars_format) {
             "1.72e-43");
 }
 #endif  // !ZMIJ_C
+
+TEST(float_test, to_decimal) {
+  zmij::dec_fp<> dec = zmij::to_decimal(6.62607e-34f);
+  EXPECT_EQ(dec.sig, 66260700);
+  EXPECT_EQ(dec.exp, -41);
+  EXPECT_EQ(dec.negative, false);
+
+  dec = zmij::to_decimal(-1.5f);
+  EXPECT_EQ(dec.sig, 15000000);
+  EXPECT_EQ(dec.exp, -7);
+  EXPECT_EQ(dec.negative, true);
+
+  dec = zmij::to_decimal(-0.0f);
+  EXPECT_EQ(dec.sig, 0);
+  EXPECT_EQ(dec.exp, 0);
+  EXPECT_EQ(dec.negative, true);
+
+  uint32_t garlic = 0;
+  memcpy(&garlic, "🧄", 4);
+  uint32_t bits = 0x7F800000 | (garlic & 0x7FFFFF);
+  float garlic_nan = 0;
+  memcpy(&garlic_nan, &bits, sizeof(bits));
+  dec = zmij::to_decimal(garlic_nan);
+  EXPECT_EQ(dec.exp, zmij::nonfinite_exp);
+  EXPECT_EQ(dec.sig, garlic & 0x7FFFFF);
+}
 
 TEST(float_test, write_precision) {
   EXPECT_EQ(to_scientific(1.5f, 1), "1.5e+00");
@@ -654,6 +680,8 @@ TEST(double_test, to_chars_large_precision) {
   EXPECT_EQ(std::string(small, sizeof(small)), "1.500");
 }
 
+#endif  // !ZMIJ_C
+
 TEST(double_test, to_decimal) {
   zmij::dec_fp<> dec = zmij::to_decimal(6.62607015e-34);
   EXPECT_EQ(dec.sig, 66260701500000000);
@@ -678,7 +706,6 @@ TEST(double_test, to_decimal) {
   dec = zmij::to_decimal(garlic_nan);
   EXPECT_EQ(dec.sig, garlic);
 }
-#endif  // !ZMIJ_C
 
 TEST(double_test, write_precision) {
   EXPECT_EQ(to_scientific(1.5, 1), "1.5e+00");

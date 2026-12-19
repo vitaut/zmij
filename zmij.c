@@ -2990,6 +2990,49 @@ static ZMIJ_INLINE char* do_write(uint64_t bin_sig, int64_t bin_exp,
 #endif  // ZMIJ_USE_EXP_STRING_TABLE
 }
 
+static ZMIJ_INLINE zmij_decimal do_to_decimal(uint64_t bin_sig, int64_t bin_exp,
+                                              bool negative,
+                                              const int num_bits) {
+  const int exp_mask = num_bits == 64 ? double_exp_mask : float_exp_mask;
+  const uint64_t implicit_bit =
+      num_bits == 64 ? double_implicit_bit : float_implicit_bit;
+  zmij_decimal result = {0, 0, negative};
+  if (ZMIJ_UNLIKELY(bin_exp == 0 || bin_exp == exp_mask)) {
+    if (bin_exp != 0) {  // inf or nan
+      result.sig = bin_sig;
+      result.exp = zmij_nonfinite_exp;
+      return result;
+    }
+    if (bin_sig == 0) return result;
+    bin_exp = 1;  // subnormal
+    bin_sig |= implicit_bit;
+  }
+  bool regular = bin_sig != 0;
+  bin_sig ^= implicit_bit;
+  to_decimal_result dec =
+      num_bits == 64
+          ? to_decimal_double(bin_sig, bin_exp, regular, &static_data)
+          : to_decimal_float((uint32_t)bin_sig, bin_exp, regular, &static_data);
+  int last_digit = -(int)dec.has_last_digit & dec.last_digit;
+  result.sig = (uint64_t)dec.sig * 10 + (uint64_t)last_digit;
+  result.exp = dec.exp;
+  return result;
+}
+
+zmij_decimal zmij_to_decimal_f(float value) {
+  uint32_t bits = float_to_bits(value);
+  int64_t bin_exp = float_get_exp(bits);   // binary exponent
+  uint32_t bin_sig = float_get_sig(bits);  // binary significand
+  return do_to_decimal(bin_sig, bin_exp, float_is_negative(bits), 32);
+}
+
+zmij_decimal zmij_to_decimal(double value) {
+  uint64_t bits = double_to_bits(value);
+  int64_t bin_exp = double_get_exp(bits);   // binary exponent
+  uint64_t bin_sig = double_get_sig(bits);  // binary significand
+  return do_to_decimal(bin_sig, bin_exp, double_is_negative(bits), 64);
+}
+
 char* zmij_detail_write_f(float value, char* buffer) {
   uint32_t bits = float_to_bits(value);
   int64_t bin_exp = float_get_exp(bits);   // binary exponent
