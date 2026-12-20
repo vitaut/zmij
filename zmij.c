@@ -200,7 +200,7 @@ typedef struct {
 #endif
 
 #if ZMIJ_USE_INT128
-typedef unsigned __int128 uint128_t;
+typedef __uint128_t uint128_t;
 #else
 typedef uint128 uint128_t;
 #endif  // ZMIJ_USE_INT128
