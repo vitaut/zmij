@@ -1719,8 +1719,9 @@ auto write_hex(char* out, size_t n, Float value, int precision,
 
   // Round to `precision` hex digits, ties to even: bias by (half - 1 + lsb)
   // then truncate, where lsb is the low bit of the retained part.
-  int keep = precision * 4;
-  if (keep < traits::num_sig_bits) {
+  // Compare digit counts: precision * 4 can overflow for a huge precision.
+  if (precision < (traits::num_sig_bits + 3) / 4) {
+    int keep = precision * 4;
     int drop = width - 4 - keep;
     auto half = decltype(bin_sig)(1) << (drop - 1);
     auto lsb = (bin_sig >> drop) & 1;
