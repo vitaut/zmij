@@ -1110,7 +1110,7 @@ ZMIJ_INLINE auto to_decimal(UInt bin_sig, int64_t raw_exp, bool regular,
     constexpr int float_extra_shift = 32;
     shift = uint8_t(shift + float_extra_shift - exp_shift_table::extra_shift);
     uint64_t pow10_hi = d.pow10_significands[-dec_exp - 1].hi;
-    uint64_t p = umul128_hi64(pow10_hi + 1, uint64_t(bin_sig) << shift);
+    uint64_t p = umul128_hi64(pow10_hi, uint64_t(bin_sig) << shift);
 
     uint64_t integral = p >> float_extra_shift;
     // 32 bits suffice for the rounding checks, as float-check verifies.
