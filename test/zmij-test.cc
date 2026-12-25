@@ -926,6 +926,45 @@ TEST(double_test, write_big_huge_precision) {
   EXPECT_EQ(std::string(buf, end), "10000000");
 }
 
+// A negative precision in fixed notation rounds to a multiple of
+// 10**-precision, ties to even. This is only reachable directly, since the
+// public API gives a negative precision its default value.
+TEST(double_test, write_big_negative_precision) {
+  auto fixed = [](double value, int precision) {
+    char buf[400];
+#if ZMIJ_C
+    size_t n = zmij_detail_write_fixed_big(buf, sizeof(buf), value, precision);
+#else
+    size_t n = zmij::detail::write_big(buf, sizeof(buf), value, precision,
+                                       zmij::format::fixed);
+#endif
+    return std::string(buf, n);
+  };
+  EXPECT_EQ(fixed(1234.5678, -2), "1200");
+  EXPECT_EQ(fixed(-1234.5678, -2), "-1200");
+  EXPECT_EQ(fixed(1250.0, -2), "1200");  // tie to even
+  EXPECT_EQ(fixed(1350.0, -2), "1400");  // tie to even
+  EXPECT_EQ(fixed(1250.0000001, -2), "1300");
+  EXPECT_EQ(fixed(9950.0, -2), "10000");  // carry
+  EXPECT_EQ(fixed(499.0, -3), "0");
+  EXPECT_EQ(fixed(500.0, -3), "0");  // tie to even
+  EXPECT_EQ(fixed(500.5, -3), "1000");
+  EXPECT_EQ(fixed(1500.0, -3), "2000");
+  EXPECT_EQ(fixed(1.0, -5), "0");
+  EXPECT_EQ(fixed(-1.0, -5), "-0");
+  EXPECT_EQ(fixed(0.0, -5), "0");
+  EXPECT_EQ(fixed(5e-324, -1), "0");
+  // 2**70 = 1180591620717411303424 is exact.
+  EXPECT_EQ(fixed(1180591620717411303424.0, -1), "1180591620717411303420");
+  EXPECT_EQ(fixed(1180591620717411303424.0, -21), "1000000000000000000000");
+  EXPECT_EQ(fixed(1180591620717411303424.0, -22), "0");
+  // No double reaches half of 10**309, so everything below -308 gives zero.
+  const double max = std::numeric_limits<double>::max();
+  EXPECT_EQ(fixed(max, -308), "2" + std::string(308, '0'));
+  EXPECT_EQ(fixed(max, -309), "0");
+  EXPECT_EQ(fixed(max, std::numeric_limits<int>::min()), "0");
+}
+
 #if !ZMIJ_C
 // write_big with zero fractional digits must not emit a trailing decimal point,
 // including on carry (e.g. 9.5 -> 1e+01). This path is only reachable directly,

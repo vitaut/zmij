@@ -829,7 +829,8 @@ template <typename Float>
 auto write_big(char* out, size_t n, Float value) noexcept -> size_t;
 
 // Writes `value` in `fmt` notation with `precision` digits, correctly rounded
-// (ties to even), into `out`, truncating after `n` chars. Returns the total
+// (ties to even), into `out`, truncating after `n` chars. A negative precision
+// in fixed notation rounds to a multiple of 10**-precision. Returns the total
 // length the result would need; if it exceeds `n` the output was truncated to
 // the first `n` chars, and 0 on allocation failure (only possible for long
 // double).
@@ -1012,7 +1013,8 @@ inline ZMIJ_CONSTEXPR20 auto to_decimal_big(bigint num, int bin_exp,
     -> big_decimal {
   bool general = fmt == zmij::format::general;
   bool fixed = fmt == zmij::format::fixed;
-  assert(precision >= general);
+  // A negative fixed precision rounds to a multiple of 10**-precision.
+  assert(fixed || precision >= general);
 
   digits[0] = '0';
   char* p = digits;
@@ -1097,8 +1099,10 @@ inline ZMIJ_CONSTEXPR20 auto write_big(writer& w, big_decimal dec,
     decimal_places = dec.num_digits - dec.lead_exp - 1;
   }
 
-  // %e pads the fraction to `precision` digits; %g and shortest emit none.
-  int num_tail_zeros = general ? 0 : precision - dec.num_digits + 1;
+  // %e pads the fraction to `precision` digits; %g and shortest emit none and
+  // %f pads in write_number.
+  int num_tail_zeros =
+      general || fixed ? 0 : precision - dec.num_digits + 1;
   return write_number(w, dec.digits, dec.num_digits, dec.lead_exp, fixed,
                       decimal_places, num_tail_zeros);
 }
