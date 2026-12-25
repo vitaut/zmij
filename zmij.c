@@ -2494,7 +2494,8 @@ static size_t write_big(writer* w, bigint num, int bin_exp, int precision,
                         char* digits, int digits_size, zmij_format fmt) {
   bool general = fmt == zmij_format_general;
   bool fixed = fmt == zmij_format_fixed;
-  assert(precision >= general);
+  // A negative fixed precision rounds to a multiple of 10**-precision.
+  assert(fixed || precision >= general);
 
   digits[0] = '0';
   char* p = digits;
@@ -2569,8 +2570,9 @@ static size_t write_big(writer* w, bigint num, int bin_exp, int precision,
     decimal_places = num_digits - lead_exp - 1;
   }
 
-  // %e pads the fraction to `precision` digits; %g and shortest emit none.
-  int num_tail_zeros = general ? 0 : precision - num_digits + 1;
+  // %e pads the fraction to `precision` digits; %g and shortest emit none and
+  // %f pads in write_number.
+  int num_tail_zeros = general || fixed ? 0 : precision - num_digits + 1;
   return write_number(w, p, num_digits, lead_exp, fixed, decimal_places,
                       num_tail_zeros);
 }

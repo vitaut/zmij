@@ -393,6 +393,11 @@ TEST(zmij_impl_test, to_decimal_big) {
   EXPECT_EQ(big_decimal_string(0.0, 3, format::scientific), "0e0");
   EXPECT_EQ(big_decimal_string(5e-324, 17, format::general),
             "49406564584124654e-324");
+  // A negative fixed precision rounds to a multiple of 10**-precision.
+  EXPECT_EQ(big_decimal_string(1234.5678, -2, format::fixed), "12e3");
+  EXPECT_EQ(big_decimal_string(9950.0, -2, format::fixed), "10e4");
+  EXPECT_EQ(big_decimal_string(500.0, -3, format::fixed), "0e0");
+  EXPECT_EQ(big_decimal_string(500.5, -3, format::fixed), "1e3");
   // The sign is ignored.
   EXPECT_EQ(big_decimal_string(-2.5, 1, format::general), "2e0");
 }
