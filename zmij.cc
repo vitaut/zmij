@@ -1189,10 +1189,14 @@ ZMIJ_INLINE auto scale(uint64_t bin_sig, int bin_exp, int dec_exp) noexcept
 // Rounds a retained fixed-point value to nearest, ties to even.
 ZMIJ_INLINE auto round_even(scaled_value value) noexcept -> uint64_t {
   constexpr uint64_t half = uint64_t(1) << 63;
-  bool round_up = half < value.fraction ||
-                  (value.fraction == half &&
-                   (value.fraction_tail != 0 || (value.integral & 1) != 0));
-  return value.integral + round_up;
+  // tie_up decides a fraction of exactly half: round up if the tail below it
+  // is nonzero (above the midpoint, not a tie), or on a true tie if the
+  // integral is odd. Adding half - 1 + tie_up to the fraction then carries out
+  // exactly when rounding up: for a fraction above half, or equal to it with
+  // tie_up set.
+  uint64_t tie_up = (value.integral & 1) | (value.fraction_tail != 0);
+  uint64_t sum = value.fraction + (half - 1 + tie_up);
+  return value.integral + (sum < value.fraction);
 }
 
 // A value rounded to `precision` significant digits.
@@ -1215,10 +1219,12 @@ ZMIJ_INLINE auto to_decimal(uint64_t bin_sig, int bin_exp,
     // Round one decimal place coarser; the fraction disambiguates a trailing 5.
     dec_sig = scaled.integral / 10;
     uint64_t last_digit = scaled.integral - dec_sig * 10;
-    bool has_fraction = (scaled.fraction | scaled.fraction_tail) != 0;
-    bool round_up = 5 < last_digit ||
-                    (last_digit == 5 && (has_fraction || (dec_sig & 1) != 0));
-    dec_sig += round_up;
+    // tie_up decides a last digit of exactly 5: round up if anything nonzero
+    // lies below it (above the midpoint, not a tie), or on a true tie if
+    // dec_sig is odd. For any other last digit it does not change the result.
+    uint64_t tie_up =
+        (dec_sig & 1) | ((scaled.fraction | scaled.fraction_tail) != 0);
+    dec_sig += last_digit + tie_up > 5;
     ++dec_exp;
   }
   return {dec_sig * pow10s[18 - precision], dec_exp + precision - 1};
@@ -1575,7 +1581,8 @@ auto write_general(char* buffer, Float value, int precision) noexcept -> char* {
   int num_digits = lo ? 18 - (lo % 10 == 0) : hi.num_digits;
 
   int lead_exp = dec.lead_exp;
-  if (lead_exp < -4 || lead_exp >= precision) {
+  // lead_exp < -4 || lead_exp >= precision, as one comparison.
+  if (unsigned(lead_exp + 4) >= unsigned(precision + 4)) {
     return write_scientific_digits<Float>(buffer, hi.digits, lo, num_digits,
                                           lead_exp);
   }
@@ -1655,9 +1662,11 @@ auto write_fixed(char* buffer, Float value, int precision) noexcept -> char* {
     dec_sig = integral / pow;
     uint64_t remainder = integral - dec_sig * pow;
     uint64_t half = pow / 2;
-    bool round_up = half < remainder ||
-                    (half == remainder && (has_fraction || (dec_sig & 1) != 0));
-    dec_sig += round_up;
+    // tie_up decides a remainder of exactly half: round up if the fraction
+    // below it is nonzero (above the midpoint, not a tie), or on a true tie if
+    // dec_sig is odd. For any other remainder it does not change the result.
+    uint64_t tie_up = (dec_sig & 1) | has_fraction;
+    dec_sig += remainder + tie_up > half;
   } else {
     dec_sig = round_even(scaled);
   }
