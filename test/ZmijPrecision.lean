@@ -17,7 +17,10 @@ the caller picks, together with the `normalize` a caller runs first. The two
 share the power-of-ten table and nothing else. There is no shortest
 representation to select here, so `Core.lean`'s selection rule plays no part;
 what has to hold is that the reported significand has the digits asked for and
-is correctly rounded on the grid reported with it, which is `correct`.
+is the value rounded to that many significant digits, which is `correct`. The
+rounding is specified at the exponent where the value has `p` integral digits,
+not at the one the conversion picks, so a wrong grid could not pass for a
+correct rounding on it.
 
 `normalize` brings the significand's leading bit up to bit 52, which
 `to_decimal` needs because it picks the scale from the exponent alone. zmij's
@@ -55,15 +58,16 @@ bump and discarded low word.
 
     correct
       ← normalized_of_finite
-      ← correctly_rounded_of_normalized
+      ← rounded_to_digits_of_normalized
           ← value_normalized
       ← rounded_correct
           ← round_fine_nearest
           ← round_coarse_nearest
               ← exact_split
               ← the certificates, through `deviation`
-          ← exact_bounds                (the digit count)
-          ← value_scaled                (the crossing into ℚ)
+          ← exact_bounds                (the digit count, and its grid)
+          ← correctly_rounded_of_dist   (the crossing into ℚ)
+              ← value_scaled
 
 ## Why it is not in the default build
 
@@ -94,6 +98,36 @@ set_option maxHeartbeats 0
 -- The sweeps fold over lists of tens of thousands of entries, well past the
 -- default recursion limit's reach.
 set_option maxRecDepth 100000
+
+/-! ## The specification
+
+Rounding to `p` significant digits, stated without reference to the
+conversion. The value has `p` integral digits at the exponent `j` where
+`10^(p-1) ≤ x·10^(-j) < 10^p`, and only there, since a step in `j` scales
+`x·10^(-j)` by ten. The result is `Core.lean`'s `CorrectlyRounded` on the grid
+at that `j`, the same nearest-even condition the shortest path meets. The
+algorithm estimates its own exponent, and nothing here mentions that estimate.
+
+Being nearest on the grid the conversion reports would not be enough. With an
+estimate one too high, 6 rounded to one digit would come out as `1·10^1`: `1`
+has one digit, and `10` is the nearest multiple of ten to 6. At `j = 0` the
+rounding is 6.
+
+The rounding happens before normalization, which the closing equation of
+`RoundedToDigits` leaves free. A carry out of the top digit rounds `9.5` to
+one digit as `c = 10` at `j = 0`, reported as `d = 1` at `k = 1`: the tie went
+to the even `10`, and the reported `1` being odd says nothing about it.
+-/
+
+/-- `d·10^k` is `f·2^e` rounded to `p` significant digits, ties to even: some
+    `c` correctly rounded on the grid where the value has `p` integral digits,
+    renormalized. -/
+def RoundedToDigits (f : ℕ) (e : ℤ) (p : ℕ) (d : ℕ) (k : ℤ) : Prop :=
+  ∃ (c : ℕ) (j : ℤ),
+    10 ^ (p - 1) ≤ value f e * 10 ^ (-j) ∧
+    value f e * 10 ^ (-j) < 10 ^ p ∧
+    CorrectlyRounded f e c j ∧
+    (d : ℚ) * 10 ^ k = (c : ℚ) * 10 ^ j
 
 /-! ## Żmij's fixed-precision conversion
 
@@ -584,6 +618,16 @@ theorem value_scaled_coarse (f : ℕ) (e : ℤ) (p : ℕ) (hs : 3 ≤ pointShift
         ring
     _ = (exact f e p : ℚ) := by rw [h10]; exact h
 
+/-- Bounds on `exact` in steps are bounds on the scaled value. -/
+theorem scaled_bounds {y : ℚ} {x scale lo hi : ℕ} (hscale : 0 < scale)
+    (hy : y * scale = x) (hlo : lo * scale ≤ x) (hhi : x < hi * scale) :
+    (lo : ℚ) ≤ y ∧ y < hi := by
+  have hscaleq : (0 : ℚ) < scale := by exact_mod_cast hscale
+  refine ⟨(mul_le_mul_iff_of_pos_right hscaleq).mp ?_,
+    (mul_lt_mul_iff_of_pos_right hscaleq).mp ?_⟩
+  · rw [hy]; exact_mod_cast hlo
+  · rw [hy]; exact_mod_cast hhi
+
 /-- A candidate within half a step of the exact value is correctly rounded on
     the grid at `k`, a candidate exactly half a step away having to be even.
     `scale` takes that grid to the integers; the rest is `Core.lean`'s
@@ -961,22 +1005,28 @@ theorem value_normalized (f : ℕ) (e : ℤ) :
   push_cast
   linear_combination (f : ℚ) * h
 
-/-- So a candidate correctly rounded against the normalized pair is correctly
-    rounded against the input, `CorrectlyRounded` reading the pair only through
-    `value`. -/
-theorem correctly_rounded_of_normalized {f : ℕ} {e : ℤ} {d : ℕ} {k : ℤ}
-    (h : CorrectlyRounded (f * 2 ^ normShift f) (e - normShift f) d k) :
-    CorrectlyRounded f e d k := by
-  simpa only [CorrectlyRounded, value_normalized] using h
+/-- So a rounding of the normalized pair is a rounding of the input,
+    `RoundedToDigits` reading the pair only through `value`. -/
+theorem rounded_to_digits_of_normalized {f : ℕ} {e : ℤ} {p d : ℕ} {k : ℤ}
+    (h : RoundedToDigits (f * 2 ^ normShift f) (e - normShift f) p d k) :
+    RoundedToDigits f e p d k := by
+  simpa only [RoundedToDigits, CorrectlyRounded, value_normalized] using h
 
 /-! ## Correctness
 
-One bound settles both halves of the specification: the candidate is within half
-a step of the exact value, with a step of whichever grid it is reported on. That
-is `round_fine_nearest` or `round_coarse_nearest`, according to the branch.
-Being correctly rounded is that bound carried into ℚ, and having the digits
-asked for is that bound against `exact_bounds`. Both are stated of the
-normalized pair, and `correct` carries them back to the input.
+Each candidate is within half a step of the exact value on its own grid, with
+ties to even: `round_fine_nearest` on the requested grid and
+`round_coarse_nearest` on the grid ten times coarser. Carried into ℚ, that
+makes the fine candidate correctly rounded at `decExp`, and the coarse one at
+`decExp + 1`. Which of those grids holds `p` integral digits is decided by
+where the exact value falls against `10^p` steps, and `exact_bounds` leaves
+only those two. Below `10^p` steps the digits are on the requested grid, and
+the fine candidate is the rounding there. It is reported as it is unless it
+rounded up to `10^p` itself, in which case the coarse candidate is forced to
+`10^(p-1)`, the same value renormalized. At or above `10^p` steps the fine
+candidate is too long, and the coarse candidate is the rounding on the grid
+that holds the digits. Everything is stated of the normalized pair, and
+`correct` carries it back to the input.
 -/
 
 /-- Half a step and one step, as integers. -/
@@ -1029,17 +1079,29 @@ private theorem rounded_coarse {f : ℕ} {e : ℤ} {p : ℕ}
       ∧ (rounded f e p).2 = decExp e p + 1 := by
   constructor <;> simp [rounded, hover]
 
-/-- The fractional method reports `p` digits and rounds correctly on its
-    reported grid. -/
+/-- The fractional method reports `p` digits, and they are the value rounded to
+    `p` significant digits. -/
 theorem rounded_correct (f : ℕ) (e : ℤ) (hnorm : Normalized f e) (p : ℕ)
     (hp : 1 ≤ p ∧ p ≤ 18) :
     10 ^ (p - 1) ≤ (rounded f e p).1 ∧ (rounded f e p).1 < 10 ^ p
-      ∧ CorrectlyRounded f e (rounded f e p).1 (rounded f e p).2 := by
+      ∧ RoundedToDigits f e p (rounded f e p).1 (rounded f e p).2 := by
   have hs := point_shift_bounds p (by simpa using hp) e
     (by simpa using hnorm.exp)
   have hstep := step_cast e p
   have hh : (0 : ℤ) < halfStep e p := by
     exact_mod_cast half_step_pos e p
+  have hpow : (10 : ℕ) ^ p = 10 ^ (p - 1) * 10 := by
+    rw [← pow_succ]
+    congr 1
+    omega
+  have hpowz : (10 : ℤ) ^ p = 10 ^ (p - 1) * 10 := by exact_mod_cast hpow
+  have hpowq : (10 : ℚ) ^ p = 10 ^ (p - 1) * 10 := by exact_mod_cast hpow
+  have h10 : (10 : ℤ) ^ (p - 1) * (10 * halfStep e p)
+      = 10 ^ p * halfStep e p := by
+    rw [hpowz]
+    ring
+  have hone : (halfStep e p : ℤ) ≤ 10 ^ p * halfStep e p :=
+    le_mul_of_one_le_left hh.le (one_le_pow₀ (by norm_num))
   obtain ⟨hgridlo, hgridhi⟩ := exact_bounds f e hnorm p hp
   have hlo : (10 : ℤ) ^ (p - 1) * (2 * halfStep e p) ≤ exact f e p := by
     rw [← hstep]
@@ -1049,6 +1111,7 @@ theorem rounded_correct (f : ℕ) (e : ℤ) (hnorm : Normalized f e) (p : ℕ)
     rw [← hstep]
     exact_mod_cast hgridhi
   obtain ⟨hflo, hfhi, hfeven⟩ := round_fine_nearest f e hnorm p hp
+  obtain ⟨hclo, hchi, hceven⟩ := round_coarse_nearest f e hnorm p hp
   have hflo' : -(halfStep e p : ℤ) ≤ (exact f e p : ℤ)
       - roundFine f e p * (2 * halfStep e p) := by
     rw [← hstep]
@@ -1057,112 +1120,106 @@ theorem rounded_correct (f : ℕ) (e : ℤ) (hnorm : Normalized f e) (p : ℕ)
       - roundFine f e p * (2 * halfStep e p) ≤ halfStep e p := by
     rw [← hstep]
     exact hfhi
-  have hfscale :
-      -(step e p : ℤ)
-          ≤ 2 * ((exact f e p : ℤ) - roundFine f e p * step e p)
-        ∧ 2 * ((exact f e p : ℤ) - roundFine f e p * step e p)
-          ≤ step e p := by
-    constructor
-    · calc
-        -(step e p : ℤ) = 2 * (-(halfStep e p : ℤ)) := by rw [hstep]; ring
-        _ ≤ 2 * ((exact f e p : ℤ) - roundFine f e p * step e p) :=
-          mul_le_mul_of_nonneg_left hflo (by norm_num)
-    · calc
-        2 * ((exact f e p : ℤ) - roundFine f e p * step e p)
-            ≤ 2 * halfStep e p :=
-          mul_le_mul_of_nonneg_left hfhi (by norm_num)
-        _ = step e p := by rw [hstep]
-  by_cases hover : roundFine f e p < 10 ^ p
-  · obtain ⟨hd, hk⟩ := rounded_fine hover
-    rw [hd, hk]
-    refine ⟨?_, hover, ?_⟩
-    · exact_mod_cast le_of_dist_le (lo := (10 : ℤ) ^ (p - 1)) hh hfhi'
+  have hcoarse_dist : (exact f e p : ℤ)
+        - roundCoarse f e p * (2 * (10 * halfStep e p))
+      = (exact f e p : ℤ) - roundCoarse f e p * (10 * step e p) := by
+    rw [hstep]
+    ring
+  have hclo' : -(10 * halfStep e p : ℤ)
+      ≤ (exact f e p : ℤ)
+        - roundCoarse f e p * (2 * (10 * halfStep e p)) := by
+    rw [hcoarse_dist]
+    linarith
+  have hchi' : (exact f e p : ℤ)
+        - roundCoarse f e p * (2 * (10 * halfStep e p))
+      ≤ 10 * halfStep e p := by
+    rw [hcoarse_dist]
+    linarith
+  -- Each candidate is correctly rounded on its own grid.
+  have hfine : CorrectlyRounded f e (roundFine f e p) (decExp e p) :=
+    correctly_rounded_of_dist (step_pos e p) (value_scaled f e p hs.1)
+      ⟨by linarith, by linarith⟩
+      fun htie => hfeven (htie.imp (fun h => by linarith) fun h => by linarith)
+  have hcoarse : CorrectlyRounded f e (roundCoarse f e p) (decExp e p + 1) :=
+    correctly_rounded_of_dist (scale := 10 * step e p)
+      (by have := step_pos e p; omega) (value_scaled_coarse f e p hs.1)
+      ⟨by push_cast; linarith, by push_cast; linarith⟩
+      fun htie => hceven (htie.imp
+        (fun h => by push_cast at h; linarith)
+        fun h => by push_cast at h; linarith)
+  dsimp only [RoundedToDigits]
+  by_cases hbig : exact f e p < 10 ^ p * step e p
+  · -- The value has `p` integral digits on the requested grid.
+    have hbig' : (exact f e p : ℤ) < 10 ^ p * (2 * halfStep e p) := by
+      rw [← hstep]
+      exact_mod_cast hbig
+    obtain ⟨hylo, hyhi⟩ := scaled_bounds (step_pos e p)
+      (value_scaled f e p hs.1) hgridlo hbig
+    push_cast at hylo hyhi
+    have hfle : roundFine f e p ≤ 10 ^ p := by
+      have h := lt_of_le_dist (hi := (10 : ℤ) ^ p + 1) hh hflo' (by linarith)
+      exact_mod_cast Int.lt_add_one_iff.mp h
+    by_cases hover : roundFine f e p < 10 ^ p
+    · obtain ⟨hd, hk⟩ := rounded_fine hover
+      rw [hd, hk]
+      refine ⟨?_, hover, roundFine f e p, decExp e p, hylo, hyhi, hfine, rfl⟩
+      exact_mod_cast le_of_dist_le (lo := (10 : ℤ) ^ (p - 1)) hh hfhi'
         (by linarith)
-    · exact correctly_rounded_of_dist (step_pos e p)
-        (value_scaled f e p hs.1)
-        hfscale
-        fun htie => hfeven (htie.imp
-          (fun h => by linarith)
-          fun h => by linarith)
-  · obtain ⟨hd, hk⟩ := rounded_coarse hover
-    rw [hd, hk]
-    obtain ⟨hclo, hchi, hceven⟩ :=
-      round_coarse_nearest f e hnorm p hp
-    have hhalf : (5 * step e p : ℤ) = 10 * halfStep e p := by
-      rw [hstep]
-      ring
-    have hclo' : -(10 * halfStep e p : ℤ)
-        ≤ (exact f e p : ℤ)
-          - roundCoarse f e p * (2 * (10 * halfStep e p)) := by
-      calc
-        -(10 * halfStep e p : ℤ) = -(5 * step e p : ℤ) := by rw [hhalf]
-        _ ≤ (exact f e p : ℤ)
-              - roundCoarse f e p * (10 * step e p) := hclo
-        _ = (exact f e p : ℤ)
-              - roundCoarse f e p * (2 * (10 * halfStep e p)) := by
-          rw [hstep]
-          ring
-    have hchi' : (exact f e p : ℤ)
-          - roundCoarse f e p * (2 * (10 * halfStep e p))
-        ≤ 10 * halfStep e p := by
-      calc
-        (exact f e p : ℤ)
-              - roundCoarse f e p * (2 * (10 * halfStep e p))
-            = (exact f e p : ℤ)
-              - roundCoarse f e p * (10 * step e p) := by
-                rw [hstep]
-                ring
-        _ ≤ 5 * step e p := hchi
-        _ = 10 * halfStep e p := hhalf
-    have h10 : (10 : ℤ) ^ (p - 1) * (10 * halfStep e p)
-        = 10 ^ p * halfStep e p := by
-      rw [show (10 : ℤ) ^ p = 10 ^ (p - 1) * 10 from by
-        rw [← pow_succ]
-        congr 1
-        omega]
-      ring
-    have hbig : (10 : ℤ) ^ p * (2 * halfStep e p)
-        ≤ (roundFine f e p : ℤ) * (2 * halfStep e p) :=
-      mul_le_mul_of_nonneg_right (by exact_mod_cast Nat.le_of_not_lt hover)
-        (by linarith)
-    have hone : (halfStep e p : ℤ) ≤ 10 ^ p * halfStep e p :=
-      le_mul_of_one_le_left hh.le (one_le_pow₀ (by norm_num))
-    refine ⟨?_, ?_, ?_⟩
-    · have hdlo : (10 : ℤ) ^ (p - 1) ≤ roundCoarse f e p :=
-        le_of_dist_le (lo := (10 : ℤ) ^ (p - 1))
+    · -- Rounded up to `10^p`, which the coarser grid writes as `10^(p-1)`.
+      obtain ⟨hd, hk⟩ := rounded_coarse hover
+      have hfeq : roundFine f e p = 10 ^ p :=
+        le_antisymm hfle (Nat.le_of_not_lt hover)
+      have hceq : roundCoarse f e p = 10 ^ (p - 1) := by
+        have hfz : (roundFine f e p : ℤ) = 10 ^ p := by exact_mod_cast hfeq
+        rw [hfz] at hflo'
+        have hclo'' := le_of_dist_le (lo := (10 : ℤ) ^ (p - 1))
           (by linarith) hchi' (by linarith)
-      exact_mod_cast hdlo
-    · have hdhi : (roundCoarse f e p : ℤ) < (10 : ℤ) ^ p :=
-        lt_of_le_dist (hi := (10 : ℤ) ^ p)
+        have hchi'' := lt_of_le_dist (hi := (10 : ℤ) ^ (p - 1) + 1)
           (by linarith) hclo' (by linarith)
-      exact_mod_cast hdhi
-    · exact correctly_rounded_of_dist (scale := 10 * step e p)
-        (by have := step_pos e p; omega) (value_scaled_coarse f e p hs.1)
-        ⟨
-          calc
-            -(10 * step e p : ℤ) = 2 * (-(5 * step e p : ℤ)) := by ring
-            _ ≤ 2 * ((exact f e p : ℤ)
-                - roundCoarse f e p * (10 * step e p)) :=
-              mul_le_mul_of_nonneg_left hclo (by norm_num),
-          calc
-            2 * ((exact f e p : ℤ)
-                - roundCoarse f e p * (10 * step e p))
-                ≤ 2 * (5 * step e p) :=
-              mul_le_mul_of_nonneg_left hchi (by norm_num)
-            _ = (10 * step e p : ℤ) := by ring
-        ⟩
-        fun htie => hceven (htie.imp
-          (fun h => by push_cast at h; linarith)
-          fun h => by push_cast at h; linarith)
+        have h : (roundCoarse f e p : ℤ) = 10 ^ (p - 1) :=
+          le_antisymm (Int.lt_add_one_iff.mp hchi'') hclo''
+        exact_mod_cast h
+      rw [hd, hk, hceq]
+      refine ⟨le_rfl, Nat.pow_lt_pow_right (by norm_num) (by omega),
+        roundFine f e p, decExp e p, hylo, hyhi, hfine, ?_⟩
+      rw [hfeq]
+      push_cast
+      rw [zpow_add_one₀ (by norm_num), hpowq]
+      ring
+  · -- The value has `p` integral digits on the coarser grid.
+    have hbig' : 10 ^ p * step e p ≤ exact f e p := Nat.le_of_not_lt hbig
+    have hbigz : (10 : ℤ) ^ p * (2 * halfStep e p) ≤ exact f e p := by
+      rw [← hstep]
+      exact_mod_cast hbig'
+    have hover : ¬roundFine f e p < 10 ^ p := by
+      have h := le_of_dist_le (lo := (10 : ℤ) ^ p) hh hfhi' (by linarith)
+      exact Nat.not_lt.mpr (by exact_mod_cast h)
+    obtain ⟨hd, hk⟩ := rounded_coarse hover
+    obtain ⟨hylo, hyhi⟩ := scaled_bounds (lo := 10 ^ (p - 1)) (hi := 10 ^ p)
+      (by have := step_pos e p; omega) (value_scaled_coarse f e p hs.1)
+      (by rw [show 10 ^ (p - 1) * (10 * step e p) = 10 ^ p * step e p by
+            rw [hpow]; ring]
+          exact hbig')
+      (calc exact f e p < 2 * 10 ^ p * step e p := hgridhi
+        _ ≤ 10 * 10 ^ p * step e p :=
+          Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (by norm_num))
+        _ = 10 ^ p * (10 * step e p) := by ring)
+    push_cast at hylo hyhi
+    rw [hd, hk]
+    refine ⟨?_, ?_, roundCoarse f e p, decExp e p + 1, hylo, hyhi, hcoarse, rfl⟩
+    · exact_mod_cast le_of_dist_le (lo := (10 : ℤ) ^ (p - 1))
+        (by linarith) hchi' (by linarith)
+    · exact_mod_cast lt_of_le_dist (hi := (10 : ℤ) ^ p)
+        (by linarith) hclo' (by linarith)
 
 /-- Żmij converts a positive finite binary64 to a chosen precision correctly:
-    the significand it reports has the digits asked for and is correctly rounded
-    on the grid reported with it. -/
+    the significand it reports has the digits asked for, and with its exponent
+    it is the value rounded to that many significant digits, ties to even. -/
 theorem correct (f : ℕ) (e : ℤ) (hfin : binary64.Finite f e) (p : ℕ)
     (hp : 1 ≤ p ∧ p ≤ 18) :
     let (d, k) := toDecimal f e p
-    10 ^ (p - 1) ≤ d ∧ d < 10 ^ p ∧ CorrectlyRounded f e d k :=
+    10 ^ (p - 1) ≤ d ∧ d < 10 ^ p ∧ RoundedToDigits f e p d k :=
   (rounded_correct _ _ (normalized_of_finite hfin) p hp).imp_right
-    (And.imp_right correctly_rounded_of_normalized)
+    (And.imp_right rounded_to_digits_of_normalized)
 
 end ZmijPrecision
