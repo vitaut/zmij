@@ -477,8 +477,12 @@ constexpr auto fixed_entry_align() noexcept -> int {
 struct fixed_layout_table {
   static constexpr bool enable = ZMIJ_USE_CONSTEXPR != 0;
   using traits = float_traits<double>;
-  static constexpr int num_entries =
+  static constexpr int num_fixed =
       traits::max_fixed_dec_exp - traits::min_fixed_dec_exp + 1;
+  // The SSE4.1 path has an extra entry for exponential notation. Before the
+  // exponent it is the same as fixed notation with dec_exp == 0.
+  static constexpr int sci_slot = num_fixed;
+  static constexpr int num_entries = num_fixed + ZMIJ_USE_SSE4_1;
 
   struct alignas(fixed_entry_align()) entry {
 #if ZMIJ_USE_SSE4_1
@@ -516,15 +520,14 @@ struct fixed_layout_table {
       e.last_digit_pos[extra] = uint8_t(len + (0 <= dec_exp && dec_exp < len));
     }
 
-    // Build the shuffle tables from unshuffled (byte-reversed) BCD where
-    // BCD[k] sits at byte 15 - k. extra_digit == 0 drops the leading zero, so
-    // digits start at byte 15 - !extra; point_slot gets a pshufb zero-marker
-    // (0xFF) for the point.
+    // Build the shuffle tables from reversed BCD (digit k is at byte 15 - k).
+    // extra_digit == 0 drops the leading zero, so digits start at !extra;
+    // point_slot gets a pshufb zero-marker (0xFF) for the point.
     int point_slot = (dec_exp >= 0 && dec_exp <= 14) ? 1 + dec_exp : 128;
     for (int extra = 0; extra < 2; ++extra) {
-      unsigned char bcd_idx = uint8_t(bcd_size - 1 - !extra);
+      int bcd_idx = bcd_size - 1 - !extra;
       for (int i = 0; i < bcd_size; ++i)
-        e.shuffle[extra][i] = i == point_slot ? 0xFF : bcd_idx--;
+        e.shuffle[extra][i] = uint8_t(i == point_slot ? 0xFF : bcd_idx--);
     }
 #endif  // ZMIJ_USE_SSE4_1
 
@@ -541,6 +544,7 @@ struct fixed_layout_table {
     for (int dec_exp = traits::min_fixed_dec_exp;
          dec_exp <= traits::max_fixed_dec_exp && enable; ++dec_exp)
       t.data[dec_exp - traits::min_fixed_dec_exp] = compute(dec_exp);
+    if (enable && ZMIJ_USE_SSE4_1) t.data[num_entries - 1] = compute(0);
     return t;
   }
 
@@ -852,10 +856,30 @@ template <> struct dec_digits<64> {
   int num_digits;
 };
 
+#if ZMIJ_USE_SSE
+// Converts value < 10**16 to BCD, in reverse order for SSE4.1.
+ZMIJ_INLINE auto to_bcd16(uint64_t value, const data& d) noexcept -> __m128i {
+  uint32_t hi = uint32_t(value / 100000000);
+  uint32_t lo = uint32_t(value % 100000000);
+
+  const __m128i div10k = _mm_load_si128(m128ptr(&d.div10k));
+  const __m128i neg10k = _mm_load_si128(m128ptr(&d.neg10k));
+  __m128i x = _mm_set_epi64x(hi, lo);
+  __m128i y = _mm_add_epi64(
+      x, _mm_mul_epu32(neg10k,
+                       _mm_srli_epi64(_mm_mul_epu32(x, div10k), div10k_exp)));
+
+  // Shuffle to ensure correctly ordered result from SSE2 path.
+  if (!ZMIJ_USE_SSE4_1) y = _mm_shuffle_epi32(y, _MM_SHUFFLE(0, 1, 2, 3));
+
+  return to_bcd_4x4(y, d);
+}
+#endif  // ZMIJ_USE_SSE
+
 // Converts a significand to decimal digits, removing trailing zeros. value has
 // up to 17 decimal digits (16-17 for normals) for double (num_bits == 64) and
 // up to 9 digits (8-9 for normals) for float.
-template <int num_bits, bool unshuffled = false>
+template <int num_bits>
 ZMIJ_INLINE auto to_digits(uint64_t value, const data& d) noexcept
     -> dec_digits<num_bits> {
 #if !ZMIJ_USE_NEON && !ZMIJ_USE_SSE
@@ -877,20 +901,7 @@ ZMIJ_INLINE auto to_digits(uint64_t value, const data& d) noexcept
       vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(is_not_zero, 4)), 0);
   return {str, 16 - (clz(nonzero_mask) >> 2)};
 #else  // ZMIJ_USE_SSE
-  uint32_t hi = uint32_t(value / 100000000);
-  uint32_t lo = uint32_t(value % 100000000);
-
-  const __m128i div10k = _mm_load_si128(m128ptr(&d.div10k));
-  const __m128i neg10k = _mm_load_si128(m128ptr(&d.neg10k));
-  __m128i x = _mm_set_epi64x(hi, lo);
-  __m128i y = _mm_add_epi64(
-      x, _mm_mul_epu32(neg10k,
-                       _mm_srli_epi64(_mm_mul_epu32(x, div10k), div10k_exp)));
-
-  // Shuffle to ensure correctly ordered result from SSE2 path.
-  if (!ZMIJ_USE_SSE4_1) y = _mm_shuffle_epi32(y, _MM_SHUFFLE(0, 1, 2, 3));
-
-  __m128i bcd = to_bcd_4x4(y, d);
+  __m128i bcd = to_bcd16(value, d);
 
   // Computed against current bcd (rather than the post-bswap bcd) so the mask
   // is derived in parallel with the shuffle on the SSE4.1 path.
@@ -899,15 +910,14 @@ ZMIJ_INLINE auto to_digits(uint64_t value, const data& d) noexcept
   // Trailing zeros are in the low bits for SSE4.1, the high bits for SSE2.
   int len = ZMIJ_USE_SSE4_1 ? 16 - ctz(mask) : 64 - clz(mask);
 #  if ZMIJ_USE_SSE4_1
-  if (!unshuffled)
-    bcd = _mm_shuffle_epi8(bcd, _mm_load_si128(m128ptr(&d.bswap)));  // SSSE3
+  bcd = _mm_shuffle_epi8(bcd, _mm_load_si128(m128ptr(&d.bswap)));  // SSSE3
 #  endif
   return {_mm_or_si128(bcd, _mm_load_si128(m128ptr(&d.zeros))), len};
 #endif  // ZMIJ_USE_SSE
 }
 
 template <>
-ZMIJ_INLINE auto to_digits<32, false>(uint64_t value, const data& d) noexcept
+ZMIJ_INLINE auto to_digits<32>(uint64_t value, const data& d) noexcept
     -> dec_digits<32> {
 #if ZMIJ_USE_SSE4_1
   // Inline to_bcd8's SSE4.1 body so we can return the unshuffled xmm too;
@@ -1032,6 +1042,64 @@ ZMIJ_INLINE auto write_exp(char* buffer, int dec_exp) noexcept -> char* {
   memcpy(buffer, digits2(abs_exp), 2);
   return buffer + 2;
 }
+
+#if ZMIJ_USE_SSE4_1
+// Writes a double given its 15-16 leading digits (sig) and an optional last
+// digit. dec_exp is the leading digit's exponent.
+ZMIJ_INLINE auto write_double_simd(char* buffer, uint64_t sig, int last_digit,
+                                   bool has_last_digit, bool has_extra_digit,
+                                   int64_t dec_exp, const data& d) noexcept
+    -> char* {
+  using table = fixed_layout_table;
+  uint64_t extra = has_extra_digit, last = has_last_digit;
+  // Keep GCC from materializing each flag more than once.
+  ZMIJ_ASM(("" : "+r"(extra), "+r"(last)));
+
+  __m128i bcd = to_bcd16(sig, d);
+  uint64_t mask =
+      uint64_t(_mm_movemask_epi8(_mm_cmpgt_epi8(bcd, _mm_setzero_si128())));
+  // The number of digits to drop: 0 if there is a last digit, otherwise the
+  // last digit and all trailing zeros.
+  int64_t num_dropped = ctz(mask * 2 + last);
+  __m128i digits = _mm_or_si128(bcd, _mm_load_si128(m128ptr(&d.zeros)));
+
+  uint64_t slot = uint64_t(dec_exp - float_traits<double>::min_fixed_dec_exp);
+  if (slot < uint64_t(table::sci_slot)) {
+    memcpy(buffer, &zeros, 8);  // For dec_exp < 0.
+    const auto* layout_ptr = &d.fixed_layouts.data[slot];
+    // Keep GCC from recomputing the entry address for each load.
+    ZMIJ_ASM(("" : "+r"(layout_ptr)));
+    const auto& layout = *layout_ptr;
+    char* start = buffer;
+    buffer += layout.start_pos;
+    __m128i shuffle = _mm_load_si128(m128ptr(&layout.shuffle[extra]));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(buffer),
+                     _mm_shuffle_epi8(digits, shuffle));
+    // The point can push the last BCD digit outside of the vector.
+    int tail = _mm_cvtsi128_si32(digits);
+    memcpy(buffer + 16, &tail, 4);
+    start[layout.point_pos] = '.';
+    // The last digit can be in the integer part even if it is not significant.
+    buffer[layout.last_digit_pos[extra]] =
+        char('0' + (-int(last) & last_digit));
+    return buffer + (layout.end_pos + 15)[int64_t(extra) - num_dropped];
+  }
+
+  const auto& layout = d.fixed_layouts.data[table::sci_slot];
+  __m128i shuffle = _mm_load_si128(m128ptr(&layout.shuffle[extra]));
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(buffer),
+                   _mm_shuffle_epi8(digits, shuffle));
+  int tail = _mm_cvtsi128_si32(digits);
+  memcpy(buffer + 16, &tail, 4);
+  buffer[1] = '.';
+  buffer[16 + extra] = char('0' + last_digit);
+  buffer += (layout.end_pos + 15)[int64_t(extra) - num_dropped];
+  if (!exp_string_table::enable) return write_exp<double>(buffer, int(dec_exp));
+  uint64_t exp_data = d.exp_strings.data[dec_exp + exp_string_table::offset];
+  memcpy(buffer, &exp_data, 8);
+  return buffer + (exp_data >> 56);
+}
+#endif  // ZMIJ_USE_SSE4_1
 
 // Writes num_digits significant digits in scientific form, d[.ddd]e±EE
 // (trailing zeros kept), from the top 16 BCD digits `digits` and low two digits
@@ -1347,8 +1415,14 @@ auto write(char* buffer, Float value) noexcept -> char* {
     --dec_exp;
   }
 
-  auto dig = to_digits<traits::num_bits,
-                       ZMIJ_USE_SSE4_1 && traits::num_bits == 64>(dec.sig, *d);
+#if ZMIJ_USE_SSE4_1
+  if (traits::num_bits == 64 && fixed_layout_table::enable) {
+    return write_double_simd(buffer, dec.sig, dec.last_digit, has_last_digit,
+                             has_extra_digit, dec_exp, *d);
+  }
+#endif
+
+  auto dig = to_digits<traits::num_bits>(dec.sig, *d);
 
   if (traits::num_bits == 32 && float_shuffle_table::enable) {
     return write_float_simd(buffer, dig, dec.last_digit, has_last_digit,
@@ -1372,21 +1446,6 @@ auto write(char* buffer, Float value) noexcept -> char* {
     fixed_layout_table::entry scratch;
     const auto& layout = fixed_layouts->get(dec_exp, scratch);
     buffer += layout.start_pos;
-#if ZMIJ_USE_SSE4_1
-    if (bcd_size == 16) {
-      auto& digits = reinterpret_cast<const __m128i&>(dig.digits);
-      __m128i tbl = _mm_load_si128(m128ptr(&layout.shuffle[has_extra_digit]));
-      __m128i out = _mm_shuffle_epi8(digits, tbl);
-      memcpy(buffer, &out, bcd_size);  // Store the assembled digits in one go.
-      // The point can push the last digit (byte 0 in unshuffled order) outside
-      // the vector to buffer[16], so write it unconditionally (otherwise it's
-      // in-vector or overwritten below).
-      buffer[bcd_size] = char(_mm_extract_epi8(digits, 0));
-      start[layout.point_pos] = '.';
-      buffer[layout.last_digit_pos[has_extra_digit]] = last_digit;
-      return buffer + layout.end_pos[num_digits + has_extra_digit - 1];
-    }
-#endif  // ZMIJ_USE_SSE4_1
     write_digits(buffer, dig.digits, !has_extra_digit, *d);
     buffer[bcd_size + has_extra_digit - 1] = last_digit;
     unsigned point_pos = layout.point_pos;
@@ -1396,15 +1455,7 @@ auto write(char* buffer, Float value) noexcept -> char* {
   }
 
   buffer += has_extra_digit;
-#if ZMIJ_USE_SSE4_1
-  if (bcd_size == 16) {
-    auto& digits = reinterpret_cast<const __m128i&>(dig.digits);
-    __m128i ordered =
-        _mm_shuffle_epi8(digits, _mm_load_si128(m128ptr(&d->bswap)));
-    memcpy(buffer, &ordered, bcd_size);
-  } else
-#endif
-    memcpy(buffer, &dig.digits, bcd_size);
+  memcpy(buffer, &dig.digits, bcd_size);
   buffer[bcd_size] = char('0' + dec.last_digit);
   buffer += select(has_last_digit, bcd_size + 1, dig.num_digits);
   start[0] = start[1];
