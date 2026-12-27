@@ -286,10 +286,8 @@ struct pow10_significand_table {
     if (compress) return zmij::detail::compute_pow10(int(dec_exp));
     // The caller passes -e - 1 as dec_exp, so ~dec_exp recovers e.
     if (!split_tables) {
-      const uint64_t* p = data + ~dec_exp * 2;
-      // Add the constant part of the index in the loads.
-      if (!zmij::detail::is_constant_evaluated()) ZMIJ_ASM(("" : "+r"(p)));
-      p += (num_pow10s + dec_exp_min) * 2;
+      const uint64_t* p = data + (num_pow10s + dec_exp_min) * 2;
+      p += ~dec_exp * 2;
       return {p[0], p[1]};
     }
     // Picking the base so that e itself is the index lets both loads share sxtw
