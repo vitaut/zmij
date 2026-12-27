@@ -239,9 +239,11 @@ struct count_digits_tables {
   // Table index for a value.
   static auto index_of(uint64_t n) noexcept -> uint64_t {
 #if ZMIJ_COUNT_DIGITS_BSR
-    // bsr is undefined at zero; the | 1 makes it legal and ^ 63 cancels the
-    // clz lowering back into the plain bsr result.
-    return clz(n | 1) ^ 63;
+    // bsr is undefined at zero; the | 1 makes it legal.  The compiler
+    // turns clz into bsr using XOR 63 on the result.  If we undo it with
+    // the same XOR, gcc zero extends.  To avoid that we cancel it with
+    // the equivalent subtraction.
+    return 63 - clz(n | 1);
 #elif ZMIJ_HAS_BUILTIN(__builtin_clzg)
     // The hardware count is defined at zero (lzcnt / ARM clz return 64) and
     // row 64 covers it, so no | 1 is needed.
