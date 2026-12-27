@@ -298,12 +298,14 @@ struct pow10_significand_table {
   }
 };
 
+// Shifts by exponent, stored as 1 - compute_exp_shift(...) in [1, 4] so that
+// the same right shift applies to both bin_sig << (extra_shift + 1), giving
+// the scaled significand, and pow10.hi, giving half ulp.
 struct exp_shift_table {
   static constexpr bool enable = ZMIJ_OPTIMIZE_SIZE == 0 && ZMIJ_USE_CONSTEXPR;
-  // extra_shift in [4, 11]: >= 4 keeps the top four bits of the fraction in
-  // p.hi for the digit lookup (and shift non-negative), <= 11 keeps
-  // bin_sig << shift in 64 bits (bin_sig < 2**53, shift <= extra_shift).
-  // 9 is fastest: extra_shift + 1 == 10 reuses the base-10 digit constant.
+  // extra_shift in [4, 10]: >= 4 keeps the top four bits of the fraction in
+  // p.hi for the digit lookup (and the shift exact), <= 10 keeps
+  // bin_sig << (extra_shift + 1) in 64 bits (bin_sig < 2**53).
   static constexpr int extra_shift = 9;
   unsigned char data[enable ? float_traits<double>::exp_mask + 1 : 1] = {};
 
@@ -313,8 +315,7 @@ struct exp_shift_table {
       int bin_exp = raw_exp - float_traits<double>::exp_offset;
       if (raw_exp == 0) ++bin_exp;
       int dec_exp = compute_dec_exp(bin_exp);
-      t.data[raw_exp] =
-          uint8_t(compute_exp_shift(bin_exp, dec_exp + 1) + extra_shift);
+      t.data[raw_exp] = uint8_t(1 - compute_exp_shift(bin_exp, dec_exp + 1));
     }
     return t;
   }
@@ -1179,21 +1180,21 @@ ZMIJ_INLINE auto to_decimal(UInt bin_sig, int64_t raw_exp, bool regular,
   unsigned char shift = uint8_t(
       exp_shift_table::enable
           ? d.exp_shifts.data[bin_exp + float_traits<double>::exp_offset]
-          : compute_exp_shift(int(bin_exp), int(dec_exp) + 1) + extra_shift);
+          : 1 - compute_exp_shift(int(bin_exp), int(dec_exp) + 1));
   uint64_t even = 1 - (bin_sig & 1);
 
   if (num_bits == 32) {
     constexpr int float_extra_shift = 32;
-    shift = uint8_t(shift + float_extra_shift - exp_shift_table::extra_shift);
     uint64_t pow10_hi = d.pow10_significands[-dec_exp - 1].hi;
-    uint64_t p = umul128_hi64(pow10_hi, uint64_t(bin_sig) << shift);
+    uint64_t p = umul128_hi64(
+        pow10_hi, (uint64_t(bin_sig) << (float_extra_shift + 1)) >> shift);
 
     uint64_t integral = p >> float_extra_shift;
     // 32 bits suffice for the rounding checks, as float-check verifies.
     uint32_t fractional = uint32_t(p);
 
-    // Fits: shift is at most 32, so pow10_hi >> (65 - shift) < 2**31.
-    uint32_t half_ulp = uint32_t((pow10_hi >> (65 - shift)) + even);
+    // Fits: shift is at least 1, so (pow10_hi >> 32) >> shift < 2**31.
+    uint32_t half_ulp = uint32_t((pow10_hi >> 32 >> shift) + even);
     bool round_up = uint32_t(fractional + half_ulp) < fractional;
     bool round_down = half_ulp > fractional;
     integral += round_up;
@@ -1227,12 +1228,13 @@ ZMIJ_INLINE auto to_decimal(UInt bin_sig, int64_t raw_exp, bool regular,
   // d0 - shorter underestimate, u0 - shorter overestimate
   // d1 - longer underestimate,  u1 - longer overestimate
   uint128 pow10 = d.pow10_significands[-dec_exp - 1];
-  uint128 p = umul192_hi128(pow10.hi, pow10.lo, bin_sig << shift);
+  uint128 p = umul192_hi128(pow10.hi, pow10.lo,
+                            (bin_sig << (extra_shift + 1)) >> shift);
 
   uint64_t integral = p.hi >> extra_shift;
   uint64_t fractional = p.hi << (64 - extra_shift) | p.lo >> extra_shift;
 
-  uint64_t half_ulp = (pow10.hi >> (extra_shift + 1 - shift)) + even;
+  uint64_t half_ulp = (pow10.hi >> shift) + even;
   uint64_t upper = fractional + half_ulp;
   integral += upper < fractional;  // Compute integral before digit.
   // The last digit is kept iff half_ulp <= fractional < 2**64 - half_ulp,
