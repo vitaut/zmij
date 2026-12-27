@@ -1380,6 +1380,9 @@ template <typename Float>
 auto write(char* buffer, Float value) noexcept -> char* {
   using traits = float_traits<Float>;
   auto bits = traits::to_bits(value);
+  // Keep GCC from moving the value from xmm to a general-purpose register
+  // separately for each use.
+  if (ZMIJ_X86_64) ZMIJ_ASM(("" : "+r"(bits)));
   auto bin_exp = traits::get_exp(bits);  // binary exponent
   auto bin_sig = traits::get_sig(bits);  // binary significand
 
