@@ -425,8 +425,10 @@ inline ZMIJ_CONSTEXPR auto umul192_hi128(uint64_t x_hi, uint64_t x_lo,
 
 // Computes the decimal exponent as floor(log10(2**bin_exp)) if regular or
 // floor(log10(3/4 * 2**bin_exp)) otherwise, without branching.
-constexpr auto compute_dec_exp(int bin_exp, bool regular = true) noexcept
-    -> int {
+template <typename Int>
+constexpr auto compute_dec_exp(Int bin_exp, bool regular = true) noexcept
+    -> Int {
+  static_assert(std::is_signed<Int>::value, "the shift must be arithmetic");
 #if ZMIJ_USE_CONSTEXPR  // In C++11, GCC rejects assert in noexcept constexpr.
   assert(bin_exp >= -1334 && bin_exp <= 2620);
 #endif

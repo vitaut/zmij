@@ -231,6 +231,10 @@ auto shr_round_even(uint128_t value, int n) noexcept -> uint128_t {
   return q;
 }
 
+// Type of a decimal exponent used as a table index. A 64-bit type avoids sign
+// extension on x86-64 while AArch64 can fold it into addressing.
+using dec_exp_type = std::conditional<ZMIJ_X86_64, int64_t, int>::type;
+
 constexpr uint64_t pow10s[] = {
     1,
     10,
@@ -269,23 +273,27 @@ struct pow10_significand_table {
         t.data[num_pow10s - i - 1] = result.hi;
         t.data[num_pow10s * 2 - i - 1] = result.lo;
       } else {
-        t.data[i * 2] = result.hi;
-        t.data[i * 2 + 1] = result.lo;
+        t.data[(num_pow10s - i - 1) * 2] = result.hi;
+        t.data[(num_pow10s - i - 1) * 2 + 1] = result.lo;
       }
     }
     return t;
   }
 
-  ZMIJ_CONSTEXPR20 auto operator[](int dec_exp) const noexcept -> uint128 {
+  ZMIJ_CONSTEXPR20 auto operator[](dec_exp_type dec_exp) const noexcept
+      -> uint128 {
     constexpr int dec_exp_min = -307;
-    int i = dec_exp - dec_exp_min;
-    if (compress) return zmij::detail::compute_pow10(dec_exp);
+    if (compress) return zmij::detail::compute_pow10(int(dec_exp));
+    // The caller passes -e - 1 as dec_exp, so ~dec_exp recovers e.
     if (!split_tables) {
-      const uint64_t* p = data + i * 2;
+      const uint64_t* p = data + ~dec_exp * 2;
+      // Add the constant part of the index in the loads.
+      if (!zmij::detail::is_constant_evaluated()) ZMIJ_ASM(("" : "+r"(p)));
+      p += (num_pow10s + dec_exp_min) * 2;
       return {p[0], p[1]};
     }
-    // The caller passes -e - 1 as dec_exp, so ~dec_exp recovers e. Picking the
-    // base so that e itself is the index lets both loads share sxtw addressing.
+    // Picking the base so that e itself is the index lets both loads share sxtw
+    // addressing.
     const uint64_t* p = data + num_pow10s + dec_exp_min;
     if (!zmij::detail::is_constant_evaluated()) ZMIJ_ASM(("" : "+r"(p)));
     return {p[~dec_exp], p[~dec_exp + num_pow10s]};
@@ -1118,7 +1126,7 @@ ZMIJ_INLINE auto write_scientific_digits(char* buffer,
 
 struct shortest_decimal {
   uint64_t sig;
-  int exp;
+  dec_exp_type exp;
   int last_digit ZMIJ_DEFAULT(0);
   bool has_last_digit ZMIJ_DEFAULT(false);
 };
@@ -1163,17 +1171,17 @@ ZMIJ_INLINE auto to_decimal(UInt bin_sig, int64_t raw_exp, bool regular,
 
   constexpr uint64_t log10_2_sig = 78913;
   constexpr int log10_2_exp = 18;
-  int dec_exp = use_umul128_hi64
-                    ? int(umul128_hi64(uint64_t(bin_exp),
-                                       log10_2_sig << (64 - log10_2_exp)))
-                    : compute_dec_exp(int(bin_exp));
-  // Force 32-bit reg for sxtw addressing. GCC on AArch64 does it unforced
-  // and is faster without the barrier.
+  dec_exp_type dec_exp =
+      use_umul128_hi64 ? int(umul128_hi64(uint64_t(bin_exp),
+                                          log10_2_sig << (64 - log10_2_exp)))
+                       : compute_dec_exp(dec_exp_type(bin_exp));
+  // Force a register for indexing: 32-bit for sxtw addressing on AArch64, where
+  // GCC does it unforced and is faster without the barrier.
   if (ZMIJ_CLANG_VERSION || !ZMIJ_AARCH64) ZMIJ_ASM(("" : "+r"(dec_exp)));
   unsigned char shift = uint8_t(
       exp_shift_table::enable
           ? d.exp_shifts.data[bin_exp + float_traits<double>::exp_offset]
-          : compute_exp_shift(int(bin_exp), dec_exp + 1) + extra_shift);
+          : compute_exp_shift(int(bin_exp), int(dec_exp) + 1) + extra_shift);
   uint64_t even = 1 - (bin_sig & 1);
 
   if (num_bits == 32) {
@@ -1354,7 +1362,7 @@ template <typename Float> auto to_decimal(Float value) noexcept -> dec_fp<> {
   auto dec = ::to_decimal<Float>(bin_sig ^ traits::implicit_bit, bin_exp,
                                  bin_sig != 0, static_data);
   auto last_digit = -int(dec.has_last_digit) & dec.last_digit;
-  return {dec.sig * 10 + uint64_t(last_digit), dec.exp, negative};
+  return {dec.sig * 10 + uint64_t(last_digit), int(dec.exp), negative};
 }
 
 template <typename UInt>
@@ -1408,7 +1416,8 @@ auto write(char* buffer, Float value) noexcept -> char* {
   }
   bool has_last_digit = dec.has_last_digit;
   bool has_extra_digit = dec.sig >= threshold;
-  int dec_exp = dec.exp + traits::max_digits10 - 2 + has_extra_digit;
+  dec_exp_type dec_exp =
+      dec.exp + traits::max_digits10 - 2 + has_extra_digit;
   if ZMIJ_UNLIKELY (traits::num_bits == 32 && dec.sig < uint32_t(1e6)) {
     dec.sig = 10 * dec.sig + uint64_t(-int(has_last_digit) & dec.last_digit);
     has_last_digit = false;
@@ -1426,7 +1435,7 @@ auto write(char* buffer, Float value) noexcept -> char* {
 
   if (traits::num_bits == 32 && float_shuffle_table::enable) {
     return write_float_simd(buffer, dig, dec.last_digit, has_last_digit,
-                            has_extra_digit, dec_exp, *d);
+                            has_extra_digit, int(dec_exp), *d);
   }
 
   // Write significand/fixed.
@@ -1444,7 +1453,7 @@ auto write(char* buffer, Float value) noexcept -> char* {
     if (ZMIJ_AARCH64) ZMIJ_ASM(("" : "+r"(fixed_layouts)));
 
     fixed_layout_table::entry scratch;
-    const auto& layout = fixed_layouts->get(dec_exp, scratch);
+    const auto& layout = fixed_layouts->get(int(dec_exp), scratch);
     buffer += layout.start_pos;
     write_digits(buffer, dig.digits, !has_extra_digit, *d);
     buffer[bcd_size + has_extra_digit - 1] = last_digit;
@@ -1470,7 +1479,7 @@ auto write(char* buffer, Float value) noexcept -> char* {
     memcpy(buffer, &exp_data, traits::max_exponent10 >= 100 ? 8 : 4);
     return buffer + len;
   }
-  return write_exp<Float>(buffer, dec_exp);
+  return write_exp<Float>(buffer, int(dec_exp));
 }
 
 template <typename Float>
