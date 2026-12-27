@@ -1159,15 +1159,17 @@ ZMIJ_INLINE auto to_decimal(UInt bin_sig, int64_t raw_exp, bool regular,
   uint64_t fractional = p.hi << (64 - extra_shift) | p.lo >> extra_shift;
 
   uint64_t half_ulp = (pow10.hi >> (extra_shift + 1 - shift)) + even;
-  bool round_up = fractional + half_ulp < fractional;
-  bool round_down = half_ulp > fractional;
-  integral += round_up;  // Compute integral before digit.
+  uint64_t upper = fractional + half_ulp;
+  integral += upper < fractional;  // Compute integral before digit.
+  // The last digit is kept iff half_ulp <= fractional < 2**64 - half_ulp,
+  // which the wrapped sum folds into one comparison as half_ulp < 2**63.
+  bool has_last_digit = upper >= 2 * half_ulp;
 
   // Derive the extra digit from the fractional part (parallel with rounding),
   // indexing digit_offsets by its top 4 bits, read from p.hi alone.
   uint64_t offset = d.digit_offsets[(p.hi >> (extra_shift - 4)) & 15];
   int digit = int((fractional + offset) >> 60);
-  return {integral, dec_exp, digit, (round_up + round_down) == 0};
+  return {integral, dec_exp, digit, has_last_digit};
 }
 
 struct scaled_value {
