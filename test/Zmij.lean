@@ -141,15 +141,19 @@ structure DecimalCandidates where
   digit : ℕ
   roundUp : Bool
   roundDown : Bool
+  hasLastDigit : Bool
 
 def toDecimalCandidates (f : ℕ) (e : ℤ) : DecimalCandidates :=
   let frac := fractionalPart f e
   let half := halfUlp f e
 
-  -- Żmij detects both of these by 64-bit carry: `frac + half` wrapping past
-  -- `2^64` is the fraction reaching up to the next integer.
+  -- Żmij detects `roundUp` by 64-bit carry: `frac + half` wrapping past `2^64`
+  -- is the fraction reaching up to the next integer.
   let roundUp : Bool := 2 ^ 64 ≤ frac + half
   let roundDown : Bool := frac < half
+  -- Żmij never computes `roundDown`. It keeps the digit when the wrapped sum
+  -- is at least `2·half`, which is neither flag firing (`has_last_digit_eq`).
+  let hasLastDigit : Bool := 2 * half ≤ (frac + half) % 2 ^ 64
 
   -- Ten times the fraction, rounded. The one exact half that survives
   -- truncation is a quarter, whose digit 2.5 has to go to even.
@@ -159,14 +163,15 @@ def toDecimalCandidates (f : ℕ) (e : ℤ) : DecimalCandidates :=
     integral := integralPart f e + (if roundUp then 1 else 0)
     digit := digit
     roundUp := roundUp
-    roundDown := roundDown }
+    roundDown := roundDown
+    hasLastDigit := hasLastDigit }
 
 /-- Converts a regularly spaced binary64 value f·2^e to a decimal significand
     and exponent using Żmij's regular path. The significand is reported on the
     grid at `k`, so the shorter candidate appears as a multiple of ten. -/
 def toDecimal (f : ℕ) (e : ℤ) : ℕ × ℤ :=
   let c := toDecimalCandidates f e
-  (c.integral * 10 + (if c.roundUp || c.roundDown then 0 else c.digit), c.k)
+  (c.integral * 10 + (if c.hasLastDigit then c.digit else 0), c.k)
 
 /-! ### The shift
 
@@ -190,7 +195,7 @@ theorem exponent_shift_bounds :
       6 ≤ e + (-(binary64.decimalExponent e + 1) * 217_707) / 2 ^ 16 + 10 ∧
         e + (-(binary64.decimalExponent e + 1) * 217_707) / 2 ^ 16 + 10
           ≤ 9 := by
-  -- This and the two checks like it below enumerate 2046 exponents each.
+  -- This and the three checks like it below enumerate 2046 exponents each.
   -- `+kernel` keeps them out of the elaborator, whose recursion and
   -- exponentiation guards they would otherwise trip.
   decide +kernel
@@ -885,6 +890,40 @@ theorem half_bounds (e : ℤ) (he : -1074 ≤ e ∧ e ≤ 971) :
       _ = 2 ^ 63 * 2 ^ 65 := by norm_num
       _ ≤ 2 ^ 64 * 2 ^ 65 := by norm_num
       _ ≤ 2 ^ 64 * (2 * unit e) := Nat.mul_le_mul_left _ hbig
+
+/-- The half ULP stays below `2^63` even with the tie rule's `+1`, so Żmij can
+    double it in 64 bits. `half_bounds` gives only `half e < 2^63`, which the
+    `+1` could round up to `2^63`, so this is checked per exponent. -/
+def halfHolds (e : ℤ) : Bool :=
+  decide (num e / den e / (2 * unit e) + 1 < 2 ^ 63)
+
+theorem half_all : ∀ e ∈ Finset.Icc (-1074 : ℤ) 971, halfHolds e = true := by
+  decide +kernel
+
+theorem half_ulp_lt (f : ℕ) (e : ℤ) (hr : binary64.Regular f e) :
+    halfUlp f e < 2 ^ 63 := by
+  have he : -1074 ≤ e ∧ e ≤ 971 := hr.range
+  have hcert := half_all e (Finset.mem_Icc.mpr he)
+  simp only [halfHolds, decide_eq_true_eq] at hcert
+  rw [half_ulp_eq f e (exponent_shift_range e hr.range).2, half, p10_nat]
+  omega
+
+/-- Żmij's one-comparison last-digit test is neither coarse flag firing. With
+    the half ULP below `2^63`, the wrapped sum falls below twice it exactly when
+    the fraction is under the half ULP or the sum carries. -/
+theorem has_last_digit_eq (f : ℕ) (e : ℤ) (hr : binary64.Regular f e) :
+    (toDecimalCandidates f e).hasLastDigit
+      = !((toDecimalCandidates f e).roundUp
+          || (toDecimalCandidates f e).roundDown) := by
+  have hh := half_ulp_lt f e hr
+  have hφ : fractionalPart f e < 2 ^ 64 := Nat.mod_lt _ (by norm_num)
+  simp only [toDecimalCandidates]
+  generalize fractionalPart f e = φ at hφ ⊢
+  generalize halfUlp f e = h at hh ⊢
+  rw [Bool.eq_iff_iff]
+  simp only [decide_eq_true_eq, Bool.not_eq_true', Bool.or_eq_false_iff,
+    decide_eq_false_iff_not]
+  omega
 
 /-- The fraction and the half ULP never sum to exactly `2^64`. Where they
     did, the dichotomy would make the value an exact tie with both truncations
@@ -1613,13 +1652,17 @@ theorem ulp_scaled_bounds (e : ℤ) (he : -1074 ≤ e ∧ e ≤ 971) :
 
 /-- Żmij's significand: the integral part on the grid at `k`, with the digit
     appended unless a coarse candidate was taken. -/
-theorem to_decimal_fst (f : ℕ) (e : ℤ) :
+theorem to_decimal_fst (f : ℕ) (e : ℤ) (hr : binary64.Regular f e) :
     (toDecimal f e).1
       = (integralPart f e
             + (if (toDecimalCandidates f e).roundUp then 1 else 0)) * 10
         + (if (toDecimalCandidates f e).roundUp
               || (toDecimalCandidates f e).roundDown
-            then 0 else (toDecimalCandidates f e).digit) := rfl
+            then 0 else (toDecimalCandidates f e).digit) := by
+  show _ + (if (toDecimalCandidates f e).hasLastDigit then _ else 0) = _
+  rw [has_last_digit_eq f e hr]
+  cases (toDecimalCandidates f e).roundUp || (toDecimalCandidates f e).roundDown
+    <;> rfl
 
 /-- A coarse candidate seen on the grid at `k`: ten times its significand one
     grid up. -/
@@ -1692,7 +1735,7 @@ theorem coarse_output_roundtrips (f : ℕ) (e : ℤ) (hr : binary64.Regular f e)
   have hd : (toDecimal f e).1
       = (integralPart f e
           + (if (toDecimalCandidates f e).roundUp then 1 else 0)) * 10 := by
-    rw [to_decimal_fst, htrim]
+    rw [to_decimal_fst f e hr, htrim]
     simp
   rw [hd]
   refine ⟨by omega, ?_⟩
@@ -1720,7 +1763,7 @@ theorem fine_output_nearest (f : ℕ) (e : ℤ) (hr : binary64.Regular f e)
     (Bool.or_eq_false_iff.mp htrim).1
   have hd : (toDecimal f e).1
       = integralPart f e * 10 + (toDecimalCandidates f e).digit := by
-    rw [to_decimal_fst, htrim, hu]
+    rw [to_decimal_fst f e hr, htrim, hu]
     simp
   have hid : (integralPart f e : ℤ) * step e + gap f e = f * num e := by
     exact_mod_cast integral_add_gap f e (exponent_shift_range e hr.range).2
