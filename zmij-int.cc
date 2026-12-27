@@ -595,8 +595,8 @@ ZMIJ_INLINE auto count_digits(uint64_t n, const data& d) noexcept -> uint64_t {
     return count + (n >= 10) + (n >= 100) + (n >= 1000);
   }
   uint64_t z = count_digits_tables::index_of(n);
-  int t = d.cd_tables.estimate[z];
-  return t - (n < d.cd_tables.threshold[ZMIJ_OPTIMIZE_SIZE ? t : z]);
+  uint64_t e = d.cd_tables.estimate[z];
+  return e - uint64_t(n < d.cd_tables.threshold[ZMIJ_OPTIMIZE_SIZE ? e : z]);
 }
 
 // Number of decimal digits in n, valid only for n < 1e16. Fused single-load
