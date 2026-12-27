@@ -418,8 +418,10 @@ inline ZMIJ_CONSTEXPR auto umul128(uint64_t x, uint64_t y) noexcept
 
 inline ZMIJ_CONSTEXPR auto umul192_hi128(uint64_t x_hi, uint64_t x_lo,
                                          uint64_t y) noexcept -> uint128 {
-  uint128_t p = umul128(x_hi, y);
-  uint64_t lo = uint64_t(p) + uint64_t(umul128(x_lo, y) >> 64);
+  // This order lets GCC keep y in rdx for both mulx.
+  uint64_t lo_hi = uint64_t(umul128(y, x_lo) >> 64);
+  uint128_t p = umul128(y, x_hi);
+  uint64_t lo = uint64_t(p) + lo_hi;
   return {uint64_t(p >> 64) + (lo < uint64_t(p)), lo};
 }
 
