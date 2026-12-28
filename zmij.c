@@ -329,7 +329,6 @@ static const uint64_t pow10s[] = {
     10000000000000000,
     100000000000000000,
     1000000000000000000,
-    10000000000000000000u,
 };
 
 enum {
@@ -3126,54 +3125,776 @@ char* zmij_detail_write_hex(double value, char* buffer) {
                       double_is_negative(bits), buffer, 64);
 }
 
-// Number of decimal digits in n (1 for n == 0).
-static ZMIJ_INLINE int count_digits(uint64_t n) {
-  // floor(log10(2**k)) for the bit width k of n, which is one less than the
-  // digit count or equal to it.
-  int t = (64 - clz(n | 1)) * 1233 >> 12;
-  return t + ((n | 1) >= pow10s[t]);
+// Integer formatting, a port of the 32- and 64-bit paths of zmij-int.cc.
+// Helpers whose names the floating-point code already uses get an int_ prefix.
+
+// The u64 kernel in write_unsigned64: the 20-digit grid as five 4-digit groups,
+// two group chains running side by side in the two 64-bit lanes of an XMM
+// register. Other configurations, NEON included, keep the 16 + 4 peel.
+#define ZMIJ_USE_U64_LANE_CHAIN (ZMIJ_USE_SSE4_1 && ZMIJ_USE_INT128)
+
+// The count_digits tables are indexed by the RAW output of the leading-zero
+// instruction, so GCC and Clang emit no fixup on x86-64 and ARM: with LZCNT
+// (or ARM's clz) that is clz(n | 1) itself, while on x64 without it clz
+// lowers to bsr ^ 63, so indexing by clz(n | 1) ^ 63 cancels back into the
+// plain bsr result.
+#if defined(__LZCNT__) || (ZMIJ_MSC_VERSION && defined(__AVX2__)) || \
+    !ZMIJ_X86_64
+#  define ZMIJ_COUNT_DIGITS_BSR 0  // clz used as-is
+#else
+#  define ZMIJ_COUNT_DIGITS_BSR 1  // clz evaluated via bsr ^ 63
+#endif
+
+enum {
+  // The u64 kernels' 4-digit group as two pairs from one product:
+  // n * (5243 << 13), the /100 reciprocal 5243 / 2^19 scaled to a 32-bit
+  // fraction, has n / 100 above bit 32 and the remainder's pair under the
+  // fraction's top 7 bits. With n < 10000 the fraction for remainder r lies in
+  // [r/100, r/100 + 0.0023), so 128 buckets of width 1/128 never mix two
+  // remainders, and the two lookups are independent.
+  frac_tail_mul = 5243 << 13,
+};
+
+// Table rows by MSB position b, for b in [0, 63], in table index order; row 64
+// serves n == 0 on the defined-at-zero clz form.
+#if ZMIJ_COUNT_DIGITS_BSR
+#  define ZMIJ_COUNT_ROWS(M)                                                  \
+    M(0), M(1), M(2), M(3), M(4), M(5), M(6), M(7), M(8), M(9), M(10), M(11), \
+        M(12), M(13), M(14), M(15), M(16), M(17), M(18), M(19), M(20), M(21), \
+        M(22), M(23), M(24), M(25), M(26), M(27), M(28), M(29), M(30), M(31), \
+        M(32), M(33), M(34), M(35), M(36), M(37), M(38), M(39), M(40), M(41), \
+        M(42), M(43), M(44), M(45), M(46), M(47), M(48), M(49), M(50), M(51), \
+        M(52), M(53), M(54), M(55), M(56), M(57), M(58), M(59), M(60), M(61), \
+        M(62), M(63), M(64)
+#else
+#  define ZMIJ_COUNT_ROWS(M)                                              \
+    M(63), M(62), M(61), M(60), M(59), M(58), M(57), M(56), M(55), M(54), \
+        ZMIJ_COUNT_ROWS_FROM_53(M)
+#endif
+#define ZMIJ_COUNT_ROWS_FROM_53(M)                                             \
+  M(53), M(52), M(51), M(50), M(49), M(48), M(47), M(46), M(45), M(44), M(43), \
+      M(42), M(41), M(40), M(39), M(38), M(37), M(36), M(35), M(34), M(33),    \
+      M(32), M(31), M(30), M(29), M(28), M(27), M(26), M(25), M(24), M(23),    \
+      M(22), M(21), M(20), M(19), M(18), M(17), M(16), M(15), M(14), M(13),    \
+      M(12), M(11), M(10), M(9), M(8), M(7), M(6), M(5), M(4), M(3), M(2),     \
+      M(1), M(0), M(64)
+
+// 10**n for n in [0, 19] as a constant expression.
+#define ZMIJ_POW10_STEP(n, k) ((n) > (k) ? 10ull : 1ull)
+#define ZMIJ_POW10(n)                                                         \
+  (ZMIJ_POW10_STEP(n, 0) * ZMIJ_POW10_STEP(n, 1) * ZMIJ_POW10_STEP(n, 2) *    \
+   ZMIJ_POW10_STEP(n, 3) * ZMIJ_POW10_STEP(n, 4) * ZMIJ_POW10_STEP(n, 5) *    \
+   ZMIJ_POW10_STEP(n, 6) * ZMIJ_POW10_STEP(n, 7) * ZMIJ_POW10_STEP(n, 8) *    \
+   ZMIJ_POW10_STEP(n, 9) * ZMIJ_POW10_STEP(n, 10) * ZMIJ_POW10_STEP(n, 11) *  \
+   ZMIJ_POW10_STEP(n, 12) * ZMIJ_POW10_STEP(n, 13) * ZMIJ_POW10_STEP(n, 14) * \
+   ZMIJ_POW10_STEP(n, 15) * ZMIJ_POW10_STEP(n, 16) * ZMIJ_POW10_STEP(n, 17) * \
+   ZMIJ_POW10_STEP(n, 18))
+
+// For MSB position b the estimate is the digit count of 2^(b+1) - 1 and the
+// correction threshold is 10^(estimate-1) (0 for the one-digit rows, so the
+// correction never fires).
+#define ZMIJ_COUNT_ESTIMATE(b) ((b) == 64 ? 1 : (((b) + 1) * 1233 >> 12) + 1)
+#define ZMIJ_COUNT_THRESHOLD_OF(t) ((t) > 1 ? ZMIJ_POW10((t) - 1) : 0)
+#define ZMIJ_COUNT_THRESHOLD(b) ZMIJ_COUNT_THRESHOLD_OF(ZMIJ_COUNT_ESTIMATE(b))
+// Fused form valid only for n < 1e16 (< 2^54): each entry is
+// (estimate << 54) - threshold, so a single 64-bit add + `>> 54` yields the
+// digit count, the power-of-10 compare folded into the add's carry.
+#define ZMIJ_COUNT_INC(b)                                                   \
+  ((b) < 54 || (b) == 64                                                    \
+       ? ((uint64_t)ZMIJ_COUNT_ESTIMATE(b) << 54) - ZMIJ_COUNT_THRESHOLD(b) \
+       : 0)
+
+// The kernels' constants and tables. Callers pin &int_static_data in a register
+// with an empty asm ("Load constants from memory."), so each read is a load at
+// a displacement off it rather than an immediate or a RIP-relative address.
+typedef struct {
+#if ZMIJ_USE_NEON
+  // NEON's scalar-constant head, exactly 80 bytes to fill the dead rows 0..9
+  // of the count table that follows: the index - a leading-zero count of a
+  // value below 2^54 (or 64 for zero) - never goes below 10, and the entry
+  // load wants byte offset index * 8 straight off the pinned data pointer.
+  // mul_const and neg1e8 are adjacent for one ldp in to_reversed_digits.
+  uint64_t mul_const;
+  // (1 << 32) - 1e8: one madd packs a value's base-1e8 divmod as
+  // remainder | quotient << 32 (see to_reversed_digits).
+  uint64_t neg1e8;
+  // u64 path head constants, paired for one ldp: the full-range /1e4 umulh
+  // reciprocal (post-shift 11, the compiler's own magic) and the 16-digit
+  // threshold 1e16 - 1.
+  uint64_t div10k_sig64;
+  uint64_t max16;
+  int32x4_storage multipliers32;
+  int16x8_storage multipliers16;
+  uint64_t pad[2];  // keeps the head at 80 bytes
+  // Rows 10..64 of the fused count table, at byte offset 80 == 10 * 8.
+  uint64_t inc_rows[55];
+#endif
+#if ZMIJ_USE_SSE
+  m128i div100;
+  m128i div10;
+#  if ZMIJ_USE_SSE4_1
+  m128i neg100;
+  m128i neg10;
+#  else
+  m128i hundred;
+  m128i moddiv10;
+  m128i ten4;
+#  endif  // ZMIJ_USE_SSE4_1
+  m128i div10k;
+  m128i neg10k;
+  m128i zeros;
+#  if !ZMIJ_USE_SSE4_1
+  // 10^lz for lz = 16 - len in [0, 15]: scaling a len-digit value by it moves
+  // the MSD into the top digit of the 16-digit field.
+  uint64_t scale10[16];
+  // write_body10's scale for a count of c digits, rounded up from
+  // 2^50 * 10^(4 - c) + 2^18 * 10^(1 - c). The second term makes up for the
+  // low 18 bits of the product that are dropped; the excess stays below one
+  // unit of the last digit for every 32-bit value. Entry 0 is unused.
+  uint64_t scale4[11];
+#  endif  // !ZMIJ_USE_SSE4_1
+#endif    // ZMIJ_USE_SSE
+#if ZMIJ_USE_SSE4_1 || ZMIJ_USE_NEON
+  // Reverse-and-left-align shuffle for integer output. The kernels leave the
+  // digits LSD-first (byte b holds digit 15 - b), so reading 16 bytes at
+  // offset 16 - len, len in [1, 16], reverses them while dropping the 16 - len
+  // leading zeros, and the 0x80 run zeroes the positions past the last digit.
+  ZMIJ_ALIGNAS(32) unsigned char revalign_shuffle[32];
+#endif
+#if ZMIJ_USE_SSE4_1
+  // Like revalign_shuffle, but for write_body10's lane layout (lane0 = mid
+  // 4 digits, lane1 = top 4, lane2 = bottom 2): indexing at 10 - len drops
+  // the leading zeros and emits the ten digits MSB-first in one pshufb.
+  ZMIJ_ALIGNAS(32) unsigned char revalign_shuffle10[26];
+#endif
+#if ZMIJ_USE_NEON
+  // write_signed32's post-shuffle bias, row-selected by neg: '0' on every byte
+  // but byte 0 of the negative row, which gets '-'.
+  ZMIJ_ALIGNAS(32) unsigned char sign_bias[2][16];
+#else
+  uint64_t inc_lt1e16[65];
+#endif
+  // Digit-count estimate of a 64-bit value by MSB position.
+  uint8_t estimate[65];
+  // Correction thresholds, indexed by the leading-zero index like `estimate`
+  // or, under ZMIJ_OPTIMIZE_SIZE, by the digit estimate.
+  uint64_t threshold[ZMIJ_OPTIMIZE_SIZE ? 21 : 65];
+  // The digits of n mod 100 for n < 10000, indexed by bits 25..31 of the
+  // 32-bit fraction of n * frac_tail_mul.
+  char frac100[128][2];
+#if ZMIJ_USE_NEON
+  uint32_t frac_mul;
+#endif
+#if ZMIJ_USE_U64_LANE_CHAIN
+  m128i k1e4;  // 10^4 in each qword lane's low dword
+  // ceil(2^90 / 1e8), a memory operand for both splits: x * it has x / 1e8
+  // above bit 90 and (x mod 1e8) / 1e8 below, exact to x * 0.0076 / 2^90.
+  uint64_t mul90;
+  // Window shuffles by digit count. to_ascii_4x4 leaves the vector as
+  // [G2 G4 G3 G5] with each group's digits reversed within its dword; entry
+  // c lays digits 5..20 out in print order dropping the first 16 - c bytes
+  // (none for c >= 16), zeros after.
+  ZMIJ_ALIGNAS(16) uint8_t window[21][16];
+  // By digit count: the body's offset, the head digits max(c - 16, 0).
+  uint8_t body_off[21];
+  // Per count c, the scale 10^(20-c) times frac_tail_mul, so one multiply
+  // both aligns the head and splits it (see write_head4).
+  uint64_t mul4[21];
+#endif
+} int_data;
+
+#define ZMIJ_COUNT_THRESHOLDS_BY_ESTIMATE                       \
+  ZMIJ_COUNT_THRESHOLD_OF(0), ZMIJ_COUNT_THRESHOLD_OF(1),       \
+      ZMIJ_COUNT_THRESHOLD_OF(2), ZMIJ_COUNT_THRESHOLD_OF(3),   \
+      ZMIJ_COUNT_THRESHOLD_OF(4), ZMIJ_COUNT_THRESHOLD_OF(5),   \
+      ZMIJ_COUNT_THRESHOLD_OF(6), ZMIJ_COUNT_THRESHOLD_OF(7),   \
+      ZMIJ_COUNT_THRESHOLD_OF(8), ZMIJ_COUNT_THRESHOLD_OF(9),   \
+      ZMIJ_COUNT_THRESHOLD_OF(10), ZMIJ_COUNT_THRESHOLD_OF(11), \
+      ZMIJ_COUNT_THRESHOLD_OF(12), ZMIJ_COUNT_THRESHOLD_OF(13), \
+      ZMIJ_COUNT_THRESHOLD_OF(14), ZMIJ_COUNT_THRESHOLD_OF(15), \
+      ZMIJ_COUNT_THRESHOLD_OF(16), ZMIJ_COUNT_THRESHOLD_OF(17), \
+      ZMIJ_COUNT_THRESHOLD_OF(18), ZMIJ_COUNT_THRESHOLD_OF(19), \
+      ZMIJ_COUNT_THRESHOLD_OF(20)
+
+ZMIJ_ALIGNAS(64)
+static const int_data int_static_data = {
+#if ZMIJ_USE_NEON
+    0xabcc77118461cefd,
+    ((uint64_t)1 << 32) - 100000000,
+    0x346dc5d63886594b,
+    9999999999999999,
+    {div10k_sig, (int32_t)(0x10000 - 10000), div100_sig << 12, neg100},
+    {0xce0, neg10, 0, 0, 0, 0, 0, 0},
+    {0, 0},
+    {ZMIJ_COUNT_ROWS_FROM_53(ZMIJ_COUNT_INC)},
+#endif
+#if ZMIJ_USE_SSE
+    ZMIJ_SPLAT32(div100_sig),
+    ZMIJ_SPLAT16((1 << 16) / 10 + 1),
+#  if ZMIJ_USE_SSE4_1
+    ZMIJ_SPLAT32(neg100),
+    ZMIJ_SPLAT16((1 << 8) - 10),
+#  else
+    ZMIJ_SPLAT32(100),
+    ZMIJ_SPLAT16(10 * (1 << 8) - 1),
+    ZMIJ_SPLAT64(10000),
+#  endif  // ZMIJ_USE_SSE4_1
+    ZMIJ_SPLAT64(div10k_sig),
+    // neg10k and zeros, which cannot be named in a static initializer.
+    ZMIJ_SPLAT64((uint32_t)((1ull << 32) - 10000)),
+    ZMIJ_SPLAT64((uint64_t)(0x0101010101010101u * '0')),
+#  if !ZMIJ_USE_SSE4_1
+    {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000,
+     10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000,
+     1000000000000000},
+    {0, 1125899906842886144, 112589990684288615, 11258999068428862,
+     1125899906842887, 112589990684289, 11258999068429, 1125899906843,
+     112589990685, 11258999069, 1125899907},
+#  endif  // !ZMIJ_USE_SSE4_1
+#endif    // ZMIJ_USE_SSE
+#if ZMIJ_USE_SSE4_1 || ZMIJ_USE_NEON
+    {15,   14,   13,   12,   11,   10,   9,    8,    7,    6,    5,
+     4,    3,    2,    1,    0,    0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+     0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80},
+#endif
+#if ZMIJ_USE_SSE4_1
+    {7,    6,    5,    4,    3,    2,    1,    0,    9,
+     8,    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+     0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80},
+#endif
+#if ZMIJ_USE_NEON
+    {{'0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0',
+      '0'},
+     {'-', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0',
+      '0'}},
+#else
+    {ZMIJ_COUNT_ROWS(ZMIJ_COUNT_INC)},
+#endif
+    {ZMIJ_COUNT_ROWS(ZMIJ_COUNT_ESTIMATE)},
+#if ZMIJ_OPTIMIZE_SIZE
+    {ZMIJ_COUNT_THRESHOLDS_BY_ESTIMATE},
+#else
+    {ZMIJ_COUNT_ROWS(ZMIJ_COUNT_THRESHOLD)},
+#endif
+    {
+        {'0', '0'}, {'0', '1'}, {'0', '2'}, {'0', '3'}, {'0', '3'}, {'0', '4'},
+        {'0', '5'}, {'0', '6'}, {'0', '7'}, {'0', '7'}, {'0', '8'}, {'0', '9'},
+        {'1', '0'}, {'1', '0'}, {'1', '1'}, {'1', '2'}, {'1', '3'}, {'1', '4'},
+        {'1', '4'}, {'1', '5'}, {'1', '6'}, {'1', '7'}, {'1', '7'}, {'1', '8'},
+        {'1', '9'}, {'2', '0'}, {'2', '1'}, {'2', '1'}, {'2', '2'}, {'2', '3'},
+        {'2', '4'}, {'2', '4'}, {'2', '5'}, {'2', '6'}, {'2', '7'}, {'2', '8'},
+        {'2', '8'}, {'2', '9'}, {'3', '0'}, {'3', '1'}, {'3', '2'}, {'3', '2'},
+        {'3', '3'}, {'3', '4'}, {'3', '5'}, {'3', '5'}, {'3', '6'}, {'3', '7'},
+        {'3', '8'}, {'3', '9'}, {'3', '9'}, {'4', '0'}, {'4', '1'}, {'4', '2'},
+        {'4', '2'}, {'4', '3'}, {'4', '4'}, {'4', '5'}, {'4', '6'}, {'4', '6'},
+        {'4', '7'}, {'4', '8'}, {'4', '9'}, {'4', '9'}, {'5', '0'}, {'5', '1'},
+        {'5', '2'}, {'5', '3'}, {'5', '3'}, {'5', '4'}, {'5', '5'}, {'5', '6'},
+        {'5', '7'}, {'5', '7'}, {'5', '8'}, {'5', '9'}, {'6', '0'}, {'6', '0'},
+        {'6', '1'}, {'6', '2'}, {'6', '3'}, {'6', '4'}, {'6', '4'}, {'6', '5'},
+        {'6', '6'}, {'6', '7'}, {'6', '7'}, {'6', '8'}, {'6', '9'}, {'7', '0'},
+        {'7', '1'}, {'7', '1'}, {'7', '2'}, {'7', '3'}, {'7', '4'}, {'7', '4'},
+        {'7', '5'}, {'7', '6'}, {'7', '7'}, {'7', '8'}, {'7', '8'}, {'7', '9'},
+        {'8', '0'}, {'8', '1'}, {'8', '2'}, {'8', '2'}, {'8', '3'}, {'8', '4'},
+        {'8', '5'}, {'8', '5'}, {'8', '6'}, {'8', '7'}, {'8', '8'}, {'8', '9'},
+        {'8', '9'}, {'9', '0'}, {'9', '1'}, {'9', '2'}, {'9', '2'}, {'9', '3'},
+        {'9', '4'}, {'9', '5'}, {'9', '6'}, {'9', '6'}, {'9', '7'}, {'9', '8'},
+        {'9', '9'}, {'9', '9'},
+    },
+#if ZMIJ_USE_NEON
+    frac_tail_mul,
+#endif
+#if ZMIJ_USE_U64_LANE_CHAIN
+    ZMIJ_SPLAT64(10000),
+    12379400392853802749ull,
+    {
+        {0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80, 0x80, 0x80, 0x80},
+        {12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80, 0x80, 0x80, 0x80},
+        {13, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80, 0x80, 0x80, 0x80},
+        {14, 13, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80, 0x80, 0x80},
+        {15, 14, 13, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80, 0x80, 0x80},
+        {4, 15, 14, 13, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80, 0x80, 0x80},
+        {5, 4, 15, 14, 13, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80, 0x80},
+        {6, 5, 4, 15, 14, 13, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80, 0x80},
+        {7, 6, 5, 4, 15, 14, 13, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80},
+        {8, 7, 6, 5, 4, 15, 14, 13, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+         0x80},
+        {9, 8, 7, 6, 5, 4, 15, 14, 13, 12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80},
+        {10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12, 0x80, 0x80, 0x80, 0x80, 0x80},
+        {11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12, 0x80, 0x80, 0x80, 0x80},
+        {0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12, 0x80, 0x80, 0x80},
+        {1, 0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12, 0x80, 0x80},
+        {2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12, 0x80},
+        {3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12},
+        {3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12},
+        {3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12},
+        {3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12},
+        {3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12},
+    },
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4},
+    {frac_tail_mul,          frac_tail_mul,         frac_tail_mul,
+     frac_tail_mul,          frac_tail_mul,         frac_tail_mul,
+     frac_tail_mul,          frac_tail_mul,         frac_tail_mul,
+     frac_tail_mul,          frac_tail_mul,         frac_tail_mul,
+     frac_tail_mul,          frac_tail_mul,         frac_tail_mul,
+     frac_tail_mul,          frac_tail_mul,         1000ull * frac_tail_mul,
+     100ull * frac_tail_mul, 10ull * frac_tail_mul, frac_tail_mul},
+#endif
+};
+
+#if ZMIJ_USE_NEON
+static_assert(offsetof(int_data, inc_rows) == 10 * sizeof(uint64_t),
+              "scalar head must end exactly at the count table's row 10");
+
+// Converts four numbers < 10000, one in each 32-bit lane, to BCD digits.
+static ZMIJ_INLINE uint8x16_t int_to_bcd_4x4(int32x4_t efgh_abcd_mnop_ijkl,
+                                             const int_data* d) {
+  // Compiler barrier, or clang breaks the subsequent MLA into UADDW + MUL.
+  ZMIJ_ASM(("" : "+w"(efgh_abcd_mnop_ijkl)));
+
+  int32x4_t ef_ab_mn_ij =
+      vqdmulhq_n_s32(efgh_abcd_mnop_ijkl, d->multipliers32[2]);
+  int16x8_t gh_ef_cd_ab_op_mn_kl_ij = vreinterpretq_s16_s32(
+      vmlaq_n_s32(efgh_abcd_mnop_ijkl, ef_ab_mn_ij, d->multipliers32[3]));
+  int16x8_t high_10s =
+      vqdmulhq_n_s16(gh_ef_cd_ab_op_mn_kl_ij, d->multipliers16[0]);
+  return vreinterpretq_u8_s16(
+      vmlaq_n_s16(gh_ef_cd_ab_op_mn_kl_ij, high_10s, d->multipliers16[1]));
+}
+
+#elif ZMIJ_USE_SSE
+
+#  if ZMIJ_USE_SSE4_1
+// Converts four numbers < 10000, one in each 32-bit lane, to ASCII digits,
+// reversed within each 32-bit lane. The '0' bias is added to z in parallel
+// with the 10s mulhi/mullo chain.
+static ZMIJ_INLINE __m128i to_ascii_4x4(__m128i y, const int_data* d) {
+  const __m128i div100 = _mm_load_si128((const __m128i*)&d->div100);
+  const __m128i div10 = _mm_load_si128((const __m128i*)&d->div10);
+  const __m128i neg100 = _mm_load_si128((const __m128i*)&d->neg100);
+  const __m128i neg10 = _mm_load_si128((const __m128i*)&d->neg10);
+  const __m128i zeros_v = _mm_load_si128((const __m128i*)&d->zeros);
+
+  __m128i z = _mm_add_epi64(
+      y,
+      _mm_mullo_epi32(neg100, _mm_srli_epi32(_mm_mulhi_epu16(y, div100), 3)));
+  __m128i biased = _mm_add_epi16(z, zeros_v);
+  // Compiler barrier to prevent gcc and clang from reassociating and adding
+  // zeros to the mullo result, and thus lengthening the critical path.
+  ZMIJ_ASM(("" : "+x"(biased)));
+  return _mm_add_epi16(biased,
+                       _mm_mullo_epi16(neg10, _mm_mulhi_epu16(z, div10)));
+}
+#  else
+// Converts four numbers < 10000, one in each 32-bit lane, to BCD digits, in
+// order within each lane.
+static ZMIJ_INLINE __m128i int_to_bcd_4x4(__m128i y, const int_data* d) {
+  const __m128i div100 = _mm_load_si128((const __m128i*)&d->div100);
+  const __m128i div10 = _mm_load_si128((const __m128i*)&d->div10);
+  const __m128i hundred = _mm_load_si128((const __m128i*)&d->hundred);
+  const __m128i moddiv10 = _mm_load_si128((const __m128i*)&d->moddiv10);
+
+  __m128i y_div_100 = _mm_srli_epi16(_mm_mulhi_epu16(y, div100), 3);
+  __m128i y_mod_100 = _mm_sub_epi16(y, _mm_mullo_epi16(y_div_100, hundred));
+  __m128i z = _mm_or_si128(_mm_slli_epi32(y_mod_100, 16), y_div_100);
+  return _mm_sub_epi16(_mm_slli_epi16(z, 8),
+                       _mm_mullo_epi16(moddiv10, _mm_mulhi_epu16(z, div10)));
+}
+#  endif  // ZMIJ_USE_SSE4_1
+
+#else
+
+// Converts abcdefgh < 1e8 to eight BCD digits, most significant first in
+// memory, given its base-10000 quotient abcd = abcdefgh / 10000. Callers that
+// can compute abcd off the critical path (e.g. the u32 path, where it equals
+// value / 1e6, available in parallel with value / 100) skip the chained
+// divide.
+static ZMIJ_INLINE uint64_t to_bcd8_split(uint32_t abcdefgh, uint32_t abcd) {
+  // Three steps BCD. Base 10000 -> base 100 -> base 10, each step adding
+  // neg * quotient so quotient and remainder land side by side.
+  uint64_t abcd_efgh = abcdefgh + neg10k * (uint64_t)abcd;
+  uint64_t ab_cd_ef_gh =
+      abcd_efgh +
+      neg100 * (((abcd_efgh * div100_sig) >> div100_exp) & 0x7f0000007f);
+  uint64_t a_b_c_d_e_f_g_h =
+      ab_cd_ef_gh +
+      neg10 * (((ab_cd_ef_gh * div10_sig) >> div10_exp) & 0xf000f000f000f);
+  return is_big_endian ? a_b_c_d_e_f_g_h : byteswap(a_b_c_d_e_f_g_h);
+}
+
+static ZMIJ_INLINE uint64_t int_to_bcd8(uint32_t abcdefgh) {
+  return to_bcd8_split(
+      abcdefgh, (uint32_t)(((uint64_t)abcdefgh * div10k_sig) >> div10k_exp));
+}
+
+#endif  // ZMIJ_USE_NEON
+
+// Returns the digits of n mod 100 for n < 10000, given the 32-bit fraction of
+// n * frac_tail_mul.
+static ZMIJ_MAYBE_UNUSED ZMIJ_INLINE const char* frac100_digits(
+    uint32_t frac, const int_data* d) {
+  // The fraction lies in [r/100, r/100 + 0.0023) for remainder r.
+  return d->frac100[frac >> 25];
+}
+
+// Returns the count_digits table index for n.
+static ZMIJ_INLINE uint64_t count_digits_index(uint64_t n) {
+#if ZMIJ_COUNT_DIGITS_BSR
+  // bsr is undefined at zero; the | 1 makes it legal and ^ 63 cancels the
+  // clz lowering back into the plain bsr result.
+  return (uint64_t)(clz(n | 1) ^ 63);
+#elif ZMIJ_HAS_BUILTIN(__builtin_clzg)
+  // The hardware count is defined at zero (lzcnt / ARM clz return 64) and
+  // row 64 covers it, so no | 1 is needed.
+  return (unsigned)__builtin_clzg(n, 64);
+#elif ZMIJ_MSC_VERSION && ZMIJ_X86_64
+  return __lzcnt64(n);  // clang-cl only, where BSR == 0 implies lzcnt
+#else
+  return (uint64_t)clz(n | 1);
+#endif
+}
+
+// Number of decimal digits in n (1 for n == 0). Branchless: the MSB position
+// gives a log10 estimate via a small table, corrected by a single power-of-10
+// compare (the Kendall Willets technique, as used by fmt).
+static ZMIJ_MAYBE_UNUSED ZMIJ_INLINE uint64_t count_digits(uint64_t n,
+                                                           const int_data* d) {
+  uint64_t z = count_digits_index(n);
+  uint64_t t = d->estimate[z];
+  return t - (n < d->threshold[ZMIJ_OPTIMIZE_SIZE ? t : z]);
+}
+
+// Number of decimal digits in n, valid only for n < 1e16. Fused single-load
+// form (see ZMIJ_COUNT_INC): one add + shift, no second dependent load or
+// compare.
+static ZMIJ_INLINE uint64_t count_digits_lt_1e16(uint64_t n,
+                                                 const int_data* d) {
+  assert(n < (uint64_t)1e16);
+  uint64_t i = count_digits_index(n);
+#if ZMIJ_USE_NEON
+  // Row i is at byte offset i * 8 of int_data itself.
+  uint64_t inc;
+  memcpy(&inc, (const char*)d + i * 8, sizeof(inc));
+  return (n + inc) >> 54;
+#else
+  return (n + d->inc_lt1e16[i]) >> 54;
+#endif
+}
+
+// Number of decimal digits in a 32-bit n (1 for n == 0). Every uint32_t is
+// below 1e16, so the fused form covers it and no 32-bit table is needed.
+static ZMIJ_INLINE uint64_t count_digits32(uint32_t n, const int_data* d) {
+  return count_digits_lt_1e16(n, d);
+}
+
+#if ZMIJ_USE_NEON
+// Converts value in [0, 1e16) to 16 BCD digits, least significant first
+// (byte b = digit 15 - b) to match revalign_shuffle's descending windows. One
+// madd packs the base-1e8 split, placing the low 8-digit group in lane 0:
+// value + ((1 << 32) - 1e8) * (value / 1e8) = remainder | quotient << 32.
+static ZMIJ_INLINE uint8x16_t to_reversed_digits(uint64_t value,
+                                                 const int_data* d) {
+  uint64_t abcdefgh = lo64(uint128_rshift(umul128(value, d->mul_const), 90));
+  uint64_t packed = value + d->neg1e8 * abcdefgh;
+  // Compiler barrier, or clang unpairs the 64-bit pack into vector inserts.
+  ZMIJ_ASM(("" : "+r"(packed)));
+  int32x2_t ijklmnop_abcdefgh = vreinterpret_s32_u64(vcreate_u64(packed));
+
+  int32x2_t ijkl_abcd = vreinterpret_s32_u32(
+      vshr_n_u32(vreinterpret_u32_s32(
+                     vqdmulh_n_s32(ijklmnop_abcdefgh, d->multipliers32[0])),
+                 9));
+  int32x2_t mnop_ijkl_efgh_abcd_32 =
+      vmla_n_s32(ijklmnop_abcdefgh, ijkl_abcd, d->multipliers32[1]);
+
+  int32x4_t mnop_ijkl_efgh_abcd = vreinterpretq_s32_u32(
+      vshll_n_u16(vreinterpret_u16_s32(mnop_ijkl_efgh_abcd_32), 0));
+  return int_to_bcd_4x4(mnop_ijkl_efgh_abcd, d);
+}
+
+static ZMIJ_INLINE uint8x16_t to_ascii16_and_shuffle(uint64_t value,
+                                                     uint8x16_t shuffle,
+                                                     const int_data* d) {
+  uint8x16_t ascii = vaddq_u8(to_reversed_digits(value, d), vdupq_n_u8('0'));
+  return vqtbl1q_u8(ascii, shuffle);
+}
+
+// Convert value in [0, 1e16) to ASCII digits, write left-aligned at out.
+// Returns the past-the-end pointer, out + len. `len` is the digit count of
+// `value`, which the caller supplies (it depends only on `value`, so it
+// computes in parallel with the BCD work).
+static ZMIJ_INLINE char* write_body(char* out, uint64_t value, uint64_t len,
+                                    const int_data* d) {
+  uint64_t leading_zeroes = 16 - len;
+  uint8x16_t shuffle = vld1q_u8(d->revalign_shuffle + leading_zeroes);
+  vst1q_u8((uint8_t*)out, to_ascii16_and_shuffle(value, shuffle, d));
+  return out + len;
+}
+
+// The 32-bit entry forwards to the 16-digit body: a NEON port of the SSE4.1
+// narrow kernel measured no faster.
+static ZMIJ_INLINE char* write_body10(char* out, uint32_t value, uint64_t len,
+                                      const int_data* d) {
+  return write_body(out, (uint64_t)value, len, d);
+}
+
+#elif ZMIJ_USE_SSE4_1
+
+// Builds the 16 ASCII digits from the two 8-digit lanes (hi = value / 1e8,
+// lo = value % 1e8) and applies shuffle.
+static ZMIJ_MAYBE_UNUSED ZMIJ_INLINE __m128i to_ascii16_lanes_and_shuffle(
+    uint32_t hi, uint32_t lo, __m128i shuffle, const int_data* d) {
+  const __m128i div10k = _mm_load_si128((const __m128i*)&d->div10k);
+  const __m128i neg10k_v = _mm_load_si128((const __m128i*)&d->neg10k);
+  __m128i x = _mm_set_epi64x(hi, lo);
+  __m128i y = _mm_add_epi64(
+      x, _mm_mul_epu32(neg10k_v,
+                       _mm_srli_epi64(_mm_mul_epu32(x, div10k), div10k_exp)));
+  return _mm_shuffle_epi8(to_ascii_4x4(y, d), shuffle);
+}
+
+// Unused where the u64 path is the lane chain.
+static ZMIJ_MAYBE_UNUSED ZMIJ_INLINE char* write_body(char* out, uint64_t value,
+                                                      uint64_t len,
+                                                      const int_data* d) {
+  uint64_t leading_zeroes = 16 - len;
+  __m128i shuffle =
+      _mm_loadu_si128((const __m128i*)(d->revalign_shuffle + leading_zeroes));
+  __m128i ascii = to_ascii16_lanes_and_shuffle(
+      (uint32_t)(value / 100000000), (uint32_t)(value % 100000000), shuffle, d);
+  _mm_storeu_si128((__m128i*)out, ascii);
+  return out + len;
+}
+
+static ZMIJ_INLINE char* write_body10(char* out, uint32_t value, uint64_t len,
+                                      const int_data* d) {
+  __m128i shuffle =
+      _mm_loadu_si128((const __m128i*)(d->revalign_shuffle10 + (10 - len)));
+  uint32_t high8 = value / 100;
+  uint32_t top4 = value / 1000000;
+  uint32_t low2 = value - high8 * 100;
+  uint64_t ae = high8 + neg10k * (uint64_t)top4;
+  __m128i x = _mm_set_epi64x(low2, (int64_t)ae);
+  __m128i ascii = to_ascii_4x4(x, d);
+  _mm_storeu_si128((__m128i*)out, _mm_shuffle_epi8(ascii, shuffle));
+  return out + len;
+}
+
+#elif ZMIJ_USE_SSE
+
+// Builds the 16 first ASCII digits of `value` in [0, 1e16), right-aligned
+// and zero-padded.
+static ZMIJ_INLINE __m128i to_ascii16(uint64_t value, const int_data* d) {
+  uint32_t hi = (uint32_t)(value / 100000000);
+  uint32_t lo = (uint32_t)(value % 100000000);
+  const __m128i div10k = _mm_load_si128((const __m128i*)&d->div10k);
+  const __m128i neg10k_v = _mm_load_si128((const __m128i*)&d->neg10k);
+  __m128i x = _mm_set_epi64x(hi, lo);
+  __m128i y = _mm_add_epi64(
+      x, _mm_mul_epu32(neg10k_v,
+                       _mm_srli_epi64(_mm_mul_epu32(x, div10k), div10k_exp)));
+  y = _mm_shuffle_epi32(y, _MM_SHUFFLE(0, 1, 2, 3));
+  return _mm_or_si128(int_to_bcd_4x4(y, d),
+                      _mm_load_si128((const __m128i*)&d->zeros));
+}
+
+// Convert value in [0, 1e16) to ASCII digits, write left-aligned at out.
+// Returns the past-the-end pointer, out + len. `len` is the digit count of
+// `value`, which the caller supplies.
+static ZMIJ_INLINE char* write_body(char* out, uint64_t value, uint64_t len,
+                                    const int_data* d) {
+  // Scale by 10^(16 - len) so the MSD lands in the top digit of the field:
+  // the kernel's output is left-aligned in the register and the XMM stores
+  // directly - no GPR extraction and no 128-bit shift. The kernel waits on
+  // the digit count and the scale multiply, but the returned length does not.
+  uint64_t scaled = value * d->scale10[16 - len];
+  _mm_storeu_si128((__m128i*)out, to_ascii16(scaled, d));
+  return out + len;
+}
+
+// Like write_body, but for 32-bit values: there is no pshufb to drop leading
+// zeros, so the count selects a scale that puts the first four digits above a
+// 32-bit fraction. Two pmuludq by 10^4 then expose four more digits each in the
+// high dword, as in the u64 lane chain.
+static ZMIJ_INLINE char* write_body10(char* out, uint32_t value, uint64_t len,
+                                      const int_data* d) {
+  const __m128i ten4 = _mm_load_si128((const __m128i*)&d->ten4);
+  uint64_t scaled = (value * d->scale4[len]) >> 18;
+  __m128i s0 = _mm_set_epi64x(0, (int64_t)scaled);  // digits 1..4
+  __m128i s1 = _mm_mul_epu32(s0, ten4);             // digits 5..8
+  __m128i s2 = _mm_mul_epu32(s1, ten4);             // digits 9..12
+  // Gather the high dwords in print order.
+  __m128i g = _mm_unpackhi_epi64(_mm_unpacklo_epi32(s0, s1),
+                                 _mm_srli_epi64(_mm_slli_si128(s2, 8), 32));
+  _mm_storeu_si128((__m128i*)out,
+                   _mm_or_si128(int_to_bcd_4x4(g, d),
+                                _mm_load_si128((const __m128i*)&d->zeros)));
+  return out + len;
+}
+
+#endif  // ZMIJ_USE_SSE
+
+#if ZMIJ_USE_U64_LANE_CHAIN
+// Writes the u64 value's top four digits at out, left-aligned: the caller's
+// body store covers whatever of the four is surplus, all four when the head
+// is empty. `head` is the digits above the low 16, at most 1844, and `c` the
+// value's total digit count. The scale 10^(20-c) left-aligns the head to four
+// digits: head * 10^(20-c) < 10000 for every count, and the head is zero below
+// 17. zmij-int.cc uses a 7380-byte table of the left-aligned heads instead
+// unless ZMIJ_OPTIMIZE_SIZE is set; C can't generate it at compile time.
+static ZMIJ_INLINE void write_head4(char* out, uint64_t head, uint64_t c,
+                                    const int_data* d) {
+  uint64_t t = head * d->mul4[c];
+  memcpy(out, digits2(t >> 32), 2);
+  memcpy(out + 2, d->frac100[(uint32_t)t >> 25], 2);
+}
+#endif
+
+static ZMIJ_INLINE char* write_unsigned32(char* out, uint32_t value) {
+  const int_data* d = &int_static_data;
+  ZMIJ_ASM(("" : "+r"(d)));  // Load constants from memory.
+#if ZMIJ_USE_SSE || ZMIJ_USE_NEON
+  return write_body10(out, value, count_digits32(value, d), d);
+#else
+  uint32_t high8 = value / 100;
+  uint32_t top4 = value / 1000000;
+  uint64_t hi = to_bcd8_split(high8, top4) + zeros;
+  uint32_t low2 = value - high8 * 100;
+  uint64_t len = count_digits32(value, d);
+  uint64_t len_hi = len < 2 ? 0 : len - 2;  // 0..8 significant high chars
+  uint64_t sh = (8 * (8 - len_hi)) & 63;    // & 63: unused when len_hi == 0
+  uint64_t hi_aligned = is_big_endian ? hi << sh : hi >> sh;
+  memcpy(out, &hi_aligned, 8);  // high digits at out[0, len_hi)
+  const char* d2 = digits2(low2);
+  out[len_hi] = d2[0];
+  out[len - 1] = d2[1];  // if len == 1 overwrites d2[0]
+  return out + len;
+#endif
+}
+
+static ZMIJ_INLINE char* write_unsigned64(char* out, uint64_t v) {
+  const int_data* d = &int_static_data;
+  ZMIJ_ASM(("" : "+r"(d)));  // Load constants from memory.
+#if ZMIJ_USE_U64_LANE_CHAIN
+  // Five 4-digit groups G1..G5 on the 20-digit grid. Two products by
+  // ceil(2^90 / 1e8): v's gives q = v / 1e8 above bit 90 and G4 G5 as
+  // the fraction below; q's gives G1 above bit 90 and G2 G3 below. The
+  // top 32 fraction bits, rounded up, feed one lane each: eight digits
+  // from a 32-bit fraction allow 42.9 units of 2^-32 of error and get
+  // under 2. Two pmuludq by 10^4 then expose a group per lane per step
+  // in the high dword, the low dword being the next fraction already in
+  // place. The count is consumed only at the end, by the window shuffle
+  // and the store offset, so the first product starts from v at once.
+  uint64_t c = count_digits(v, d);
+  uint128_t p1 = (uint128_t)v * d->mul90;
+  uint64_t q = (uint64_t)(p1 >> 90);        // v / 1e8, < 1.85e11
+  uint32_t f_b = (uint32_t)(p1 >> 58) + 1;  // digits 13..20
+  uint128_t p2 = (uint128_t)q * d->mul90;
+  uint64_t g1 = (uint64_t)(p2 >> 90);       // digits 1..4, <= 1844
+  uint32_t f_a = (uint32_t)(p2 >> 58) + 1;  // digits 5..12
+
+  const __m128i k1e4 = _mm_load_si128((const __m128i*)&d->k1e4);
+  __m128i x = _mm_set_epi64x((int64_t)f_b, (int64_t)f_a);  // lane 0 a
+  __m128i s1 = _mm_mul_epu32(x, k1e4);   // G2 | G4 in the high dwords
+  __m128i s2 = _mm_mul_epu32(s1, k1e4);  // G3 | G5
+  __m128i g = _mm_castps_si128(_mm_shuffle_ps(
+      _mm_castsi128_ps(s1), _mm_castsi128_ps(s2), _MM_SHUFFLE(3, 1, 3, 1)));
+  __m128i ascii = to_ascii_4x4(g, d);  // [G2 G4 G3 G5], reversed within
+  // The head is G1's four digits, left-aligned at out; the window
+  // shuffle puts digits 5..20 in print order, left-aligned for c <= 16,
+  // stored over the head's unused bytes at out + (c - 16 or 0), the
+  // offset from a byte table by count.
+  __m128i window = _mm_loadu_si128((const __m128i*)d->window[c]);
+  write_head4(out, g1, c, d);
+  _mm_storeu_si128((__m128i*)(out + d->body_off[c]),
+                   _mm_shuffle_epi8(ascii, window));
+  return out + c;
+#elif ZMIJ_USE_SSE || ZMIJ_USE_NEON
+  // We peel off the last four digits and always write them at the end,
+  // but if the number is below 1e16 we don't move them around but instead
+  // fill them into the SIMD kernel, which measured fastest.
+  // NEON spells out the umulh so the /1e4 reciprocal loads from
+  // int_static_data like max16 and frac_mul, which beats materializing them by
+  // about a cycle per call on the M5. Elsewhere the compiler picks its own
+  // sequence.
+#  if ZMIJ_USE_NEON
+  uint64_t high = umul128_hi64(v, d->div10k_sig64) >> 11;
+  uint64_t big = v > d->max16;
+  uint64_t frac_mul = d->frac_mul;
+#  else
+  uint64_t high = v / 10000;
+  uint64_t big = v > 9999999999999999u;
+  uint64_t frac_mul = frac_tail_mul;
+#  endif
+  uint32_t low4 = (uint32_t)(v - high * 10000);
+  uint64_t body = big ? high : v;  // body < 1e16 either way
+  char* p = write_body(out, body, count_digits_lt_1e16(body, d), d);
+  uint64_t t = (uint64_t)low4 * frac_mul;
+  memcpy(p, digits2(t >> 32), 2);
+  memcpy(p + 2, frac100_digits((uint32_t)t, d), 2);
+  // The tail digits count only when big; otherwise the body already wrote them.
+  return p + 4 * big;
+#else
+  // u64: at most 20 digits -> three groups (top, mid 8, low 8). The top
+  // group is v / 1e16 in [0, 1844], at most 4 digits, so one product and two
+  // pair lookups beat a full to_bcd8. Right-aligned, those 4 bytes land at
+  // buf[4..8) - where the len==20 read window (buf + 24 - len) begins.
+  char buf[48] = {0};
+  uint64_t q = v / 100000000ull;
+  uint32_t top = (uint32_t)(v / (uint64_t)1e16);  // <= 1844
+  uint64_t lo = int_to_bcd8((uint32_t)(v - q * 100000000ull)) + zeros;
+  uint64_t mid = int_to_bcd8((uint32_t)(q - top * 100000000ull)) + zeros;
+  uint64_t t = (uint64_t)top * frac_tail_mul;
+  memcpy(buf + 4, digits2(t >> 32), 2);
+  memcpy(buf + 6, frac100_digits((uint32_t)t, d), 2);
+  memcpy(buf + 8, &mid, 8);
+  memcpy(buf + 16, &lo, 8);
+  uint64_t len = count_digits(v, d);
+  memcpy(out, buf + 24 - len, 20);
+  return out + len;
+#endif  // ZMIJ_USE_U64_LANE_CHAIN
 }
 
 char* zmij_detail_write_u32(uint32_t value, char* buffer) {
-  uint32_t high8 = value / 100;
-  uint64_t hi = to_bcd8(high8, &static_data).bcd + zeros;
-  uint32_t low2 = value - high8 * 100;
-  int len = count_digits(value);
-  int len_hi = len < 2 ? 0 : len - 2;  // 0..8 significant high chars
-  int sh = (8 * (8 - len_hi)) & 63;    // & 63: unused when len_hi == 0
-  uint64_t hi_aligned = is_big_endian ? hi << sh : hi >> sh;
-  memcpy(buffer, &hi_aligned, 8);  // high digits at buffer[0, len_hi)
-  const char* d2 = digits2(low2);
-  buffer[len_hi] = d2[0];
-  buffer[len - 1] = d2[1];  // if len == 1 overwrites d2[0]
-  return buffer + len;
+  return write_unsigned32(buffer, value);
 }
 
 char* zmij_detail_write_u64(uint64_t value, char* buffer) {
-  // At most 20 digits: top (<= 1844), mid 8 and low 8, right-aligned at
-  // buf + 24 so the copy below drops the leading zeros.
-  char buf[48] = {0};
-  uint64_t q = value / 100000000;
-  uint32_t top = (uint32_t)(value / 10000000000000000);
-  uint64_t lo = to_bcd8(value - q * 100000000, &static_data).bcd + zeros;
-  uint64_t mid = to_bcd8(q - top * 100000000ull, &static_data).bcd + zeros;
-  memcpy(buf + 4, digits2(top / 100), 2);
-  memcpy(buf + 6, digits2(top % 100), 2);
-  memcpy(buf + 8, &mid, 8);
-  memcpy(buf + 16, &lo, 8);
-  int len = count_digits(value);
-  memcpy(buffer, buf + 24 - len, 20);
-  return buffer + len;
+  return write_unsigned64(buffer, value);
 }
 
 char* zmij_detail_write_i32(int32_t value, char* buffer) {
   uint32_t mag = value >= 0 ? (uint32_t)value : 0 - (uint32_t)value;
+#if ZMIJ_USE_NEON
+  // Fold the '-' into the single 16-byte store: the shuffle window is
+  // widened by one for negatives (byte 0 then holds a padded BCD leading
+  // zero), and adding sign_bias[neg] after the shuffle turns that zero into
+  // '-' while biasing the digits with '0'.
+  const int_data* d = &int_static_data;
+  ZMIJ_ASM(("" : "+r"(d)));  // Load constants from memory.
+  uint64_t neg = value < 0;
+  uint64_t len = count_digits32(mag, d) + neg;
+  uint8x16_t shuffle = vld1q_u8(d->revalign_shuffle + (16 - len));
+  uint8x16_t bias = vld1q_u8(d->sign_bias[neg]);
+  vst1q_u8((uint8_t*)buffer,
+           vaddq_u8(vqtbl1q_u8(to_reversed_digits(mag, d), shuffle), bias));
+  return buffer + len;
+#else
   *buffer = '-';
-  return zmij_detail_write_u32(mag, buffer + (value < 0));
+  return write_unsigned32(buffer + (value < 0), mag);
+#endif
 }
 
 char* zmij_detail_write_i64(int64_t value, char* buffer) {
   uint64_t mag = value >= 0 ? (uint64_t)value : 0 - (uint64_t)value;
   *buffer = '-';
-  return zmij_detail_write_u64(mag, buffer + (value < 0));
+  return write_unsigned64(buffer + (value < 0), mag);
 }
