@@ -6,7 +6,43 @@
 // Copyright (c) 2025 - present, Victor Zverovich
 // Distributed under the MIT license (see LICENSE).
 
-#include "zmij-int.cc"
+#ifndef ZMIJ_C
+#  include "zmij-int.cc"
+#  define ZMIJ_C 0
+#else
+extern "C" {
+#  include "zmij-c.h"
+}
+
+// Map the C API onto the C++ spellings, like zmij-test.cc.
+namespace zmij {
+enum {
+  uint32_buffer_size = zmij_uint32_buffer_size,
+  int32_buffer_size = zmij_int32_buffer_size,
+  uint64_buffer_size = zmij_uint64_buffer_size,
+  int64_buffer_size = zmij_int64_buffer_size,
+};
+
+auto write(char* out, size_t n, int value) noexcept -> char* {
+  return zmij_write_int(out, n, value);
+}
+auto write(char* out, size_t n, unsigned value) noexcept -> char* {
+  return zmij_write_uint(out, n, value);
+}
+auto write(char* out, size_t n, long value) noexcept -> char* {
+  return zmij_write_long(out, n, value);
+}
+auto write(char* out, size_t n, unsigned long value) noexcept -> char* {
+  return zmij_write_ulong(out, n, value);
+}
+auto write(char* out, size_t n, long long value) noexcept -> char* {
+  return zmij_write_llong(out, n, value);
+}
+auto write(char* out, size_t n, unsigned long long value) noexcept -> char* {
+  return zmij_write_ullong(out, n, value);
+}
+}  // namespace zmij
+#endif
 
 #include <gtest/gtest.h>
 #include <limits.h>  // CHAR_BIT
@@ -14,17 +50,18 @@
 #include <stdint.h>  // uint64_t
 #include <string.h>  // memset
 
-#include <string>       // std::string
-#include <type_traits>  // std::conditional
-#include <vector>       // std::vector
+#include <string>  // std::string
+#include <vector>  // std::vector
 
 #include "fmt/format.h"
 
 namespace {
 
-using wide_uint =
-    typename std::conditional<ZMIJ_USE_INT128, zmij::detail::uint128_t,
-                              uint64_t>::type;
+#if !ZMIJ_C && ZMIJ_USE_INT128
+using wide_uint = zmij::detail::uint128_t;
+#else
+using wide_uint = uint64_t;
+#endif
 
 // std::numeric_limits and std::is_signed are unreliable for __int128 in
 // strict-conformance mode, so compute the properties directly.
@@ -39,12 +76,14 @@ template <typename T> constexpr auto max_value() -> wide_uint {
 }
 
 template <typename T> constexpr auto buffer_size() -> size_t {
-  return sizeof(T) <= 4   ? (is_signed<T>() ? zmij::int32_buffer_size
-                                            : zmij::uint32_buffer_size)
-         : sizeof(T) <= 8 ? (is_signed<T>() ? zmij::int64_buffer_size
-                                            : zmij::uint64_buffer_size)
-                          : (is_signed<T>() ? zmij::int128_buffer_size
-                                            : zmij::uint128_buffer_size);
+  return sizeof(T) <= 4 ? (is_signed<T>() ? zmij::int32_buffer_size
+                                          : zmij::uint32_buffer_size)
+#if !ZMIJ_C
+         : sizeof(T) > 8 ? (is_signed<T>() ? zmij::int128_buffer_size
+                                           : zmij::uint128_buffer_size)
+#endif
+                         : (is_signed<T>() ? zmij::int64_buffer_size
+                                           : zmij::uint64_buffer_size);
 }
 
 // Returns the offset of the first byte in [p, p + n) other than '?', or n.
@@ -128,7 +167,7 @@ template <typename T> class int_test : public testing::Test {};
 
 using int_types = testing::Types<int8_t, uint8_t, int16_t, uint16_t, int32_t,
                                  uint32_t, int64_t, uint64_t
-#if ZMIJ_USE_INT128
+#if !ZMIJ_C && ZMIJ_USE_INT128
                                  ,
                                  __int128, unsigned __int128
 #endif

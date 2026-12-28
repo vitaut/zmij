@@ -54,7 +54,7 @@ target_compile_definitions(zmij-optimize-size-test PRIVATE ZMIJ_OPTIMIZE_SIZE=1)
 
 add_zmij_api_test(zmij-c-test)
 target_compile_definitions(zmij-c-test PRIVATE ZMIJ_C=1)
-target_sources(zmij-c-test PRIVATE ../zmij.c)
+target_sources(zmij-c-test PRIVATE ../zmij.c zmij-int-test.cc)
 
 set(ZMIJ_CHECK_STANDARD cxx_std_20)
 

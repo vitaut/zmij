@@ -329,6 +329,7 @@ static const uint64_t pow10s[] = {
     10000000000000000,
     100000000000000000,
     1000000000000000000,
+    10000000000000000000u,
 };
 
 enum {
@@ -3123,4 +3124,56 @@ char* zmij_detail_write_hex(double value, char* buffer) {
   uint64_t bits = double_to_bits(value);
   return do_write_hex(double_get_sig(bits), double_get_exp(bits),
                       double_is_negative(bits), buffer, 64);
+}
+
+// Number of decimal digits in n (1 for n == 0).
+static ZMIJ_INLINE int count_digits(uint64_t n) {
+  // floor(log10(2**k)) for the bit width k of n, which is one less than the
+  // digit count or equal to it.
+  int t = (64 - clz(n | 1)) * 1233 >> 12;
+  return t + ((n | 1) >= pow10s[t]);
+}
+
+char* zmij_detail_write_u32(uint32_t value, char* buffer) {
+  uint32_t high8 = value / 100;
+  uint64_t hi = to_bcd8(high8, &static_data).bcd + zeros;
+  uint32_t low2 = value - high8 * 100;
+  int len = count_digits(value);
+  int len_hi = len < 2 ? 0 : len - 2;  // 0..8 significant high chars
+  int sh = (8 * (8 - len_hi)) & 63;    // & 63: unused when len_hi == 0
+  uint64_t hi_aligned = is_big_endian ? hi << sh : hi >> sh;
+  memcpy(buffer, &hi_aligned, 8);  // high digits at buffer[0, len_hi)
+  const char* d2 = digits2(low2);
+  buffer[len_hi] = d2[0];
+  buffer[len - 1] = d2[1];  // if len == 1 overwrites d2[0]
+  return buffer + len;
+}
+
+char* zmij_detail_write_u64(uint64_t value, char* buffer) {
+  // At most 20 digits: top (<= 1844), mid 8 and low 8, right-aligned at
+  // buf + 24 so the copy below drops the leading zeros.
+  char buf[48] = {0};
+  uint64_t q = value / 100000000;
+  uint32_t top = (uint32_t)(value / 10000000000000000);
+  uint64_t lo = to_bcd8(value - q * 100000000, &static_data).bcd + zeros;
+  uint64_t mid = to_bcd8(q - top * 100000000ull, &static_data).bcd + zeros;
+  memcpy(buf + 4, digits2(top / 100), 2);
+  memcpy(buf + 6, digits2(top % 100), 2);
+  memcpy(buf + 8, &mid, 8);
+  memcpy(buf + 16, &lo, 8);
+  int len = count_digits(value);
+  memcpy(buffer, buf + 24 - len, 20);
+  return buffer + len;
+}
+
+char* zmij_detail_write_i32(int32_t value, char* buffer) {
+  uint32_t mag = value >= 0 ? (uint32_t)value : 0 - (uint32_t)value;
+  *buffer = '-';
+  return zmij_detail_write_u32(mag, buffer + (value < 0));
+}
+
+char* zmij_detail_write_i64(int64_t value, char* buffer) {
+  uint64_t mag = value >= 0 ? (uint64_t)value : 0 - (uint64_t)value;
+  *buffer = '-';
+  return zmij_detail_write_u64(mag, buffer + (value < 0));
 }
