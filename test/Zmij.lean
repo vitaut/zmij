@@ -195,7 +195,7 @@ theorem exponent_shift_bounds :
       6 ≤ e + (-(binary64.decimalExponent e + 1) * 217_707) / 2 ^ 16 + 10 ∧
         e + (-(binary64.decimalExponent e + 1) * 217_707) / 2 ^ 16 + 10
           ≤ 9 := by
-  -- This and the three checks like it below enumerate 2046 exponents each.
+  -- This and the two checks like it below enumerate 2046 exponents each.
   -- `+kernel` keeps them out of the elaborator, whose recursion and
   -- exponentiation guards they would otherwise trip.
   decide +kernel
@@ -546,15 +546,18 @@ theorem err_half_lt (e : ℤ) : errHalf e < 2 * edge e := by
     exponent rather than derived from magnitudes: the fraction's error stays
     within two fraction units of the half ULP's, and the two together stay
     under four. Both are stated at the largest error any significand can carry,
-    and the first is tight, with two to spare at `e = -90`. -/
+    and the first is tight, with two to spare at `e = -90`. The truncated half
+    ULP is positive and, with the tie rule's `+1`, below `2^63`. -/
 def checksHold (e : ℤ) : Bool :=
   let d := den e
   let u := unit e
   let tau := num e % d
   let eHalf := d * (num e / d % (2 * u)) + tau
   let eMax := d * (u - 1) + (2 ^ 53 - 1) * tau
+  let half := num e / d / (2 * u)
   decide (2 * eMax < eHalf + 2 * (u * d)
-    ∧ 2 * eMax + eHalf < 4 * (u * d))
+    ∧ 2 * eMax + eHalf < 4 * (u * d)
+    ∧ 0 < half ∧ half + 1 < 2 ^ 63)
 
 theorem checks_all :
     ∀ e ∈ Finset.Icc (-1074 : ℤ) 971, checksHold e = true := by
@@ -570,7 +573,16 @@ theorem checks (e : ℤ) (he : -1074 ≤ e ∧ e ≤ 971) :
   have hcert := checks_all e (by simpa [Finset.mem_Icc] using he)
   simp only [checksHold, decide_eq_true_eq] at hcert
   rw [errHalf, edge, p10_nat]
-  exact hcert
+  exact ⟨hcert.1, hcert.2.1⟩
+
+/-- The truncated half ULP is positive and stays below `2^63` with the tie
+    rule's `+1`, so Żmij can double `halfUlp` in 64 bits. -/
+theorem half_bounds (e : ℤ) (he : -1074 ≤ e ∧ e ≤ 971) :
+    0 < half e ∧ half e + 1 < 2 ^ 63 := by
+  have hcert := checks_all e (by simpa [Finset.mem_Icc] using he)
+  simp only [checksHold, decide_eq_true_eq] at hcert
+  rw [half, p10_nat]
+  exact hcert.2.2
 
 /-- The fraction's truncation error, at its largest over the significands. -/
 theorem err_le (f : ℕ) (e : ℤ) (hr : binary64.Regular f e) :
@@ -855,74 +867,17 @@ private theorem edge_add_le (e : ℤ) {a b n : ℕ} (h : a + n ≤ b) :
   calc edge e * a + n * edge e = edge e * (a + n) := by ring
     _ ≤ edge e * b := Nat.mul_le_mul_left _ h
 
-/-- Twice the fraction's unit as a power of two, which is what `half`
-    truncates by. -/
-private theorem two_unit_eq (e : ℤ) (hs : exponentShift e ≤ 9) :
-    2 * unit e = 2 ^ (74 - exponentShift e) := by
-  rw [unit, show 74 - exponentShift e = 73 - exponentShift e + 1 from by omega,
-    pow_succ]
-  ring
-
-/-- The truncated half ULP is positive and below `2^64`: the power of ten is
-    normalized and the shift truncates it by between `2^65` and `2^68`. -/
-theorem half_bounds (e : ℤ) (he : -1074 ≤ e ∧ e ≤ 971) :
-    0 < half e ∧ half e < 2 ^ 64 := by
-  obtain ⟨hs6, hs9⟩ := exponent_shift_range e he
-  obtain ⟨hn, hn'⟩ := num_bounds e he
-  obtain ⟨hlo, hhi⟩ := binary64.power10_significand_bounds hn hn'
-  have hlo' : (2 : ℕ) ^ 127 ≤ p10 e := hlo
-  have hhi' : p10 e < 2 ^ 128 := hhi
-  have htwo := two_unit_eq e hs9
-  have hpos : 0 < 2 * unit e := by have := unit_pos e; omega
-  have hsmall : 2 * unit e ≤ 2 ^ 68 := by
-    rw [htwo]; exact Nat.pow_le_pow_right (by norm_num) (by omega)
-  have hbig : (2 : ℕ) ^ 65 ≤ 2 * unit e := by
-    rw [htwo]; exact Nat.pow_le_pow_right (by norm_num) (by omega)
-  refine ⟨?_, ?_⟩
-  · have h1 : 1 ≤ p10 e / (2 * unit e) := (Nat.one_le_div_iff hpos).mpr
-      (calc 2 * unit e ≤ 2 ^ 68 := hsmall
-        _ ≤ 2 ^ 127 := Nat.pow_le_pow_right (by norm_num) (by norm_num)
-        _ ≤ p10 e := hlo')
-    rw [half]
-    omega
-  · rw [half, Nat.div_lt_iff_lt_mul hpos]
-    calc p10 e < 2 ^ 128 := hhi'
-      _ = 2 ^ 63 * 2 ^ 65 := by norm_num
-      _ ≤ 2 ^ 64 * 2 ^ 65 := by norm_num
-      _ ≤ 2 ^ 64 * (2 * unit e) := Nat.mul_le_mul_left _ hbig
-
-/-- The half ULP stays below `2^63` even with the tie rule's `+1`, so Żmij can
-    double it in 64 bits. `half_bounds` gives only `half e < 2^63`, which the
-    `+1` could round up to `2^63`, so this is checked per exponent. -/
-def halfHolds (e : ℤ) : Bool :=
-  decide (num e / den e / (2 * unit e) + 1 < 2 ^ 63)
-
-theorem half_all : ∀ e ∈ Finset.Icc (-1074 : ℤ) 971, halfHolds e = true := by
-  decide +kernel
-
-theorem half_ulp_lt (f : ℕ) (e : ℤ) (hr : binary64.Regular f e) :
-    halfUlp f e < 2 ^ 63 := by
-  have he : -1074 ≤ e ∧ e ≤ 971 := hr.range
-  have hcert := half_all e (Finset.mem_Icc.mpr he)
-  simp only [halfHolds, decide_eq_true_eq] at hcert
-  rw [half_ulp_eq f e (exponent_shift_range e hr.range).2, half, p10_nat]
-  omega
-
-/-- Żmij's one-comparison last-digit test is neither coarse flag firing. With
-    the half ULP below `2^63`, the wrapped sum falls below twice it exactly when
-    the fraction is under the half ULP or the sum carries. -/
-theorem has_last_digit_eq (f : ℕ) (e : ℤ) (hr : binary64.Regular f e) :
+/-- Żmij's one-comparison last-digit test is neither coarse flag firing.
+    Without a carry, the sum reaches twice the half ULP exactly when the
+    fraction reaches the half ULP; with one, the wrapped sum is below it. -/
+theorem has_last_digit_eq (f : ℕ) (e : ℤ) :
     (toDecimalCandidates f e).hasLastDigit
       = !((toDecimalCandidates f e).roundUp
           || (toDecimalCandidates f e).roundDown) := by
-  have hh := half_ulp_lt f e hr
   have hφ : fractionalPart f e < 2 ^ 64 := Nat.mod_lt _ (by norm_num)
-  simp only [toDecimalCandidates]
-  generalize fractionalPart f e = φ at hφ ⊢
-  generalize halfUlp f e = h at hh ⊢
   rw [Bool.eq_iff_iff]
-  simp only [decide_eq_true_eq, Bool.not_eq_true', Bool.or_eq_false_iff,
-    decide_eq_false_iff_not]
+  simp only [toDecimalCandidates, decide_eq_true_eq,
+    Bool.not_eq_true', Bool.or_eq_false_iff, decide_eq_false_iff_not]
   omega
 
 /-- The fraction and the half ULP never sum to exactly `2^64`. Where they
@@ -1652,7 +1607,7 @@ theorem ulp_scaled_bounds (e : ℤ) (he : -1074 ≤ e ∧ e ≤ 971) :
 
 /-- Żmij's significand: the integral part on the grid at `k`, with the digit
     appended unless a coarse candidate was taken. -/
-theorem to_decimal_fst (f : ℕ) (e : ℤ) (hr : binary64.Regular f e) :
+theorem to_decimal_fst (f : ℕ) (e : ℤ) :
     (toDecimal f e).1
       = (integralPart f e
             + (if (toDecimalCandidates f e).roundUp then 1 else 0)) * 10
@@ -1660,7 +1615,7 @@ theorem to_decimal_fst (f : ℕ) (e : ℤ) (hr : binary64.Regular f e) :
               || (toDecimalCandidates f e).roundDown
             then 0 else (toDecimalCandidates f e).digit) := by
   show _ + (if (toDecimalCandidates f e).hasLastDigit then _ else 0) = _
-  rw [has_last_digit_eq f e hr]
+  rw [has_last_digit_eq f e]
   cases (toDecimalCandidates f e).roundUp || (toDecimalCandidates f e).roundDown
     <;> rfl
 
@@ -1735,7 +1690,7 @@ theorem coarse_output_roundtrips (f : ℕ) (e : ℤ) (hr : binary64.Regular f e)
   have hd : (toDecimal f e).1
       = (integralPart f e
           + (if (toDecimalCandidates f e).roundUp then 1 else 0)) * 10 := by
-    rw [to_decimal_fst f e hr, htrim]
+    rw [to_decimal_fst, htrim]
     simp
   rw [hd]
   refine ⟨by omega, ?_⟩
@@ -1763,7 +1718,7 @@ theorem fine_output_nearest (f : ℕ) (e : ℤ) (hr : binary64.Regular f e)
     (Bool.or_eq_false_iff.mp htrim).1
   have hd : (toDecimal f e).1
       = integralPart f e * 10 + (toDecimalCandidates f e).digit := by
-    rw [to_decimal_fst f e hr, htrim, hu]
+    rw [to_decimal_fst, htrim, hu]
     simp
   have hid : (integralPart f e : ℤ) * step e + gap f e = f * num e := by
     exact_mod_cast integral_add_gap f e (exponent_shift_range e hr.range).2
