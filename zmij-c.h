@@ -17,6 +17,14 @@
 #  define ZMIJ_API static inline
 #endif
 
+#ifdef ZMIJ_USE_INT128
+// Use the provided definition.
+#elif defined(__SIZEOF_INT128__)
+#  define ZMIJ_USE_INT128 1
+#else
+#  define ZMIJ_USE_INT128 0
+#endif
+
 // Implementation details, use the zmij_write functions instead.
 char* zmij_detail_write_f(float value, char* buffer);
 char* zmij_detail_write(double value, char* buffer);
@@ -38,6 +46,10 @@ char* zmij_detail_write_i32(int32_t value, char* buffer);
 char* zmij_detail_write_u32(uint32_t value, char* buffer);
 char* zmij_detail_write_i64(int64_t value, char* buffer);
 char* zmij_detail_write_u64(uint64_t value, char* buffer);
+#if ZMIJ_USE_INT128
+char* zmij_detail_write_i128(__int128_t value, char* buffer);
+char* zmij_detail_write_u128(__uint128_t value, char* buffer);
+#endif
 
 // A decimal floating-point number (negative ? -1 : 1) * sig * pow(10, exp).
 // If exp is zmij_nonfinite_exp then the number is a NaN or an infinity and sig
@@ -78,6 +90,8 @@ enum {
   zmij_int32_buffer_size = 17,
   zmij_uint64_buffer_size = 20,
   zmij_int64_buffer_size = 21,
+  zmij_uint128_buffer_size = 48,
+  zmij_int128_buffer_size = 49,
 };
 
 /// Writes the shortest correctly rounded decimal representation of `value` to
@@ -308,5 +322,25 @@ ZMIJ_API char* zmij_write_ulong(char* out, size_t n, unsigned long value) {
     return zmij_write_uint(out, n, (unsigned)value);
   return zmij_write_ullong(out, n, value);
 }
+
+#if ZMIJ_USE_INT128
+ZMIJ_API char* zmij_write_int128(char* out, size_t n, __int128_t value) {
+  if (n >= zmij_int128_buffer_size) return zmij_detail_write_i128(value, out);
+  char buffer[zmij_int128_buffer_size];
+  size_t size = zmij_detail_write_i128(value, buffer) - buffer;
+  if (size > n) size = n;
+  memcpy(out, buffer, size);
+  return out + size;
+}
+
+ZMIJ_API char* zmij_write_uint128(char* out, size_t n, __uint128_t value) {
+  if (n >= zmij_uint128_buffer_size) return zmij_detail_write_u128(value, out);
+  char buffer[zmij_uint128_buffer_size];
+  size_t size = zmij_detail_write_u128(value, buffer) - buffer;
+  if (size > n) size = n;
+  memcpy(out, buffer, size);
+  return out + size;
+}
+#endif  // ZMIJ_USE_INT128
 
 #endif  // ZMIJ_C_H_

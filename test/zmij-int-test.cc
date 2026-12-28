@@ -8,7 +8,6 @@
 
 #ifndef ZMIJ_C
 #  include "zmij-int.cc"
-#  define ZMIJ_C 0
 #else
 extern "C" {
 #  include "zmij-c.h"
@@ -21,6 +20,8 @@ enum {
   int32_buffer_size = zmij_int32_buffer_size,
   uint64_buffer_size = zmij_uint64_buffer_size,
   int64_buffer_size = zmij_int64_buffer_size,
+  uint128_buffer_size = zmij_uint128_buffer_size,
+  int128_buffer_size = zmij_int128_buffer_size,
 };
 
 auto write(char* out, size_t n, int value) noexcept -> char* {
@@ -41,6 +42,14 @@ auto write(char* out, size_t n, long long value) noexcept -> char* {
 auto write(char* out, size_t n, unsigned long long value) noexcept -> char* {
   return zmij_write_ullong(out, n, value);
 }
+#  if ZMIJ_USE_INT128
+auto write(char* out, size_t n, __int128_t value) noexcept -> char* {
+  return zmij_write_int128(out, n, value);
+}
+auto write(char* out, size_t n, __uint128_t value) noexcept -> char* {
+  return zmij_write_uint128(out, n, value);
+}
+#  endif
 }  // namespace zmij
 #endif
 
@@ -57,8 +66,8 @@ auto write(char* out, size_t n, unsigned long long value) noexcept -> char* {
 
 namespace {
 
-#if !ZMIJ_C && ZMIJ_USE_INT128
-using wide_uint = zmij::detail::uint128_t;
+#if ZMIJ_USE_INT128
+using wide_uint = unsigned __int128;
 #else
 using wide_uint = uint64_t;
 #endif
@@ -76,14 +85,12 @@ template <typename T> constexpr auto max_value() -> wide_uint {
 }
 
 template <typename T> constexpr auto buffer_size() -> size_t {
-  return sizeof(T) <= 4 ? (is_signed<T>() ? zmij::int32_buffer_size
-                                          : zmij::uint32_buffer_size)
-#if !ZMIJ_C
-         : sizeof(T) > 8 ? (is_signed<T>() ? zmij::int128_buffer_size
-                                           : zmij::uint128_buffer_size)
-#endif
-                         : (is_signed<T>() ? zmij::int64_buffer_size
-                                           : zmij::uint64_buffer_size);
+  return sizeof(T) <= 4   ? (is_signed<T>() ? zmij::int32_buffer_size
+                                            : zmij::uint32_buffer_size)
+         : sizeof(T) <= 8 ? (is_signed<T>() ? zmij::int64_buffer_size
+                                            : zmij::uint64_buffer_size)
+                          : (is_signed<T>() ? zmij::int128_buffer_size
+                                            : zmij::uint128_buffer_size);
 }
 
 // Returns the offset of the first byte in [p, p + n) other than '?', or n.
@@ -167,7 +174,7 @@ template <typename T> class int_test : public testing::Test {};
 
 using int_types = testing::Types<int8_t, uint8_t, int16_t, uint16_t, int32_t,
                                  uint32_t, int64_t, uint64_t
-#if !ZMIJ_C && ZMIJ_USE_INT128
+#if ZMIJ_USE_INT128
                                  ,
                                  __int128, unsigned __int128
 #endif
