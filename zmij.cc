@@ -547,9 +547,8 @@ struct fixed_layout_table {
       e.last_digit_pos[extra] = uint8_t(len + (0 <= dec_exp && dec_exp < len));
     }
 
-    // Build the shuffle tables from reversed BCD (digit k is at byte 15 - k).
-    // extra_digit == 0 drops the leading zero, so digits start at !extra;
-    // point_slot gets a pshufb zero-marker (0xFF) for the point.
+    // BCD digit k is at byte 15 - k; digit 0 is a leading zero unless there
+    // is an extra digit. 128 matches no slot if the point isn't in the digits.
     int point_slot = (dec_exp >= 0 && dec_exp <= 14) ? 1 + dec_exp : 128;
     for (int extra = 0; extra < 2; ++extra) {
       int bcd_idx = bcd_size - 1 - !extra;
