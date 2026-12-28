@@ -506,10 +506,6 @@ struct fixed_layout_table {
   using traits = float_traits<double>;
   static constexpr int num_fixed =
       traits::max_fixed_dec_exp - traits::min_fixed_dec_exp + 1;
-  // The SSE4.1 path has an extra entry for exponential notation. Before the
-  // exponent it is the same as fixed notation with dec_exp == 0.
-  static constexpr int sci_slot = num_fixed;
-  static constexpr int num_entries = num_fixed + ZMIJ_USE_SSE4_1;
 
   struct alignas(fixed_entry_align()) entry {
 #if ZMIJ_USE_SSE4_1
@@ -531,7 +527,7 @@ struct fixed_layout_table {
     // Offset past the end of fixed-notation output, indexed by sig length - 1.
     unsigned char end_pos[traits::max_digits10];
   };
-  entry data[enable ? num_entries : 1] = {};
+  entry data[enable ? num_fixed : 1] = {};
 
   static ZMIJ_CONSTEXPR auto compute(int dec_exp) noexcept -> entry {
     entry e = entry();
@@ -570,7 +566,6 @@ struct fixed_layout_table {
     for (int dec_exp = traits::min_fixed_dec_exp;
          dec_exp <= traits::max_fixed_dec_exp && enable; ++dec_exp)
       t.data[dec_exp - traits::min_fixed_dec_exp] = compute(dec_exp);
-    if (enable && ZMIJ_USE_SSE4_1) t.data[num_entries - 1] = compute(0);
     return t;
   }
 
@@ -1092,7 +1087,7 @@ ZMIJ_INLINE auto write_double_simd(char* buffer, uint64_t sig, int last_digit,
   __m128i digits = _mm_or_si128(bcd, _mm_load_si128(m128ptr(&d.zeros)));
 
   uint64_t slot = uint64_t(dec_exp - float_traits<double>::min_fixed_dec_exp);
-  if (slot < uint64_t(table::sci_slot)) {
+  if (slot < uint64_t(table::num_fixed)) {
     memcpy(buffer, &zeros, 8);  // For dec_exp < 0.
     const auto* layout_ptr = &d.fixed_layouts.data[slot];
     // Keep GCC from recomputing the entry address for each load.
@@ -1113,7 +1108,9 @@ ZMIJ_INLINE auto write_double_simd(char* buffer, uint64_t sig, int last_digit,
     return buffer + (layout.end_pos + 15)[int64_t(extra) - num_dropped];
   }
 
-  const auto& layout = d.fixed_layouts.data[table::sci_slot];
+  // "1.2345e+20" starts like fixed "1.2345", so use the dec_exp == 0 layout.
+  const auto& layout =
+      d.fixed_layouts.data[-float_traits<double>::min_fixed_dec_exp];
   __m128i shuffle = _mm_load_si128(m128ptr(&layout.shuffle[extra]));
   _mm_storeu_si128(reinterpret_cast<__m128i*>(buffer),
                    _mm_shuffle_epi8(digits, shuffle));
