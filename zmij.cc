@@ -799,6 +799,24 @@ ZMIJ_INLINE auto to_bcd_4x4(__m128i y, const data& d) noexcept -> __m128i {
 #  endif  // ZMIJ_USE_SSE4_1
 }
 
+// Converts value < 10**16 to BCD, in reverse order for SSE4.1.
+ZMIJ_INLINE auto to_bcd16(uint64_t value, const data& d) noexcept -> __m128i {
+  uint32_t hi = uint32_t(value / 100000000);
+  uint32_t lo = uint32_t(value % 100000000);
+
+  const __m128i div10k = _mm_load_si128(m128ptr(&d.div10k));
+  const __m128i neg10k = _mm_load_si128(m128ptr(&d.neg10k));
+  __m128i x = _mm_set_epi64x(hi, lo);
+  __m128i y = _mm_add_epi64(
+      x, _mm_mul_epu32(neg10k,
+                       _mm_srli_epi64(_mm_mul_epu32(x, div10k), div10k_exp)));
+
+  // Shuffle to ensure correctly ordered result from SSE2 path.
+  if (!ZMIJ_USE_SSE4_1) y = _mm_shuffle_epi32(y, _MM_SHUFFLE(0, 1, 2, 3));
+
+  return to_bcd_4x4(y, d);
+}
+
 #endif  // ZMIJ_USE_SSE
 
 struct bcd_result {
@@ -885,26 +903,6 @@ template <> struct dec_digits<64> {
   digits_type digits;
   int num_digits;
 };
-
-#if ZMIJ_USE_SSE
-// Converts value < 10**16 to BCD, in reverse order for SSE4.1.
-ZMIJ_INLINE auto to_bcd16(uint64_t value, const data& d) noexcept -> __m128i {
-  uint32_t hi = uint32_t(value / 100000000);
-  uint32_t lo = uint32_t(value % 100000000);
-
-  const __m128i div10k = _mm_load_si128(m128ptr(&d.div10k));
-  const __m128i neg10k = _mm_load_si128(m128ptr(&d.neg10k));
-  __m128i x = _mm_set_epi64x(hi, lo);
-  __m128i y = _mm_add_epi64(
-      x, _mm_mul_epu32(neg10k,
-                       _mm_srli_epi64(_mm_mul_epu32(x, div10k), div10k_exp)));
-
-  // Shuffle to ensure correctly ordered result from SSE2 path.
-  if (!ZMIJ_USE_SSE4_1) y = _mm_shuffle_epi32(y, _MM_SHUFFLE(0, 1, 2, 3));
-
-  return to_bcd_4x4(y, d);
-}
-#endif  // ZMIJ_USE_SSE
 
 // Converts a significand to decimal digits, removing trailing zeros. value has
 // up to 17 decimal digits (16-17 for normals) for double (num_bits == 64) and
