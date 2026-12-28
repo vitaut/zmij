@@ -363,6 +363,7 @@ struct data {
 #  else
   uint128 hundred = splat32(100);
   uint128 moddiv10 = splat16(10 * (1 << 8) - 1);
+  uint128 ten4 = splat64(10000);
 #  endif  // ZMIJ_USE_SSE4_1
   uint128 div10k = splat64(div10k_sig);
   uint128 neg10k = splat64(::neg10k);
@@ -386,6 +387,21 @@ struct data {
                           10000000000000,
                           100000000000000,
                           1000000000000000};
+  // write_body10's scale for a count of c digits, rounded up from
+  // 2^50 * 10^(4 - c) + 2^18 * 10^(1 - c). The second term makes up for the low
+  // 18 bits of the product that are dropped; the excess stays below one unit
+  // of the last digit for every 32-bit value. Entry 0 is unused.
+  uint64_t scale4[11] = {0,
+                         1125899906842886144,
+                         112589990684288615,
+                         11258999068428862,
+                         1125899906842887,
+                         112589990684289,
+                         11258999068429,
+                         1125899906843,
+                         112589990685,
+                         11258999069,
+                         1125899907};
 #  endif  // !ZMIJ_USE_SSE4_1
 #endif    // ZMIJ_USE_SSE
 
@@ -905,6 +921,26 @@ ZMIJ_INLINE auto write_body(char* out, uint64_t value, uint64_t len,
   return out + len;
 }
 
+// Like write_body, but for 32-bit values: there is no pshufb to drop leading
+// zeros, so the count selects a scale that puts the first four digits above a
+// 32-bit fraction. Two pmuludq by 10^4 then expose four more digits each in the
+// high dword, as in the u64 lane chain.
+ZMIJ_INLINE auto write_body10(char* out, uint32_t value, uint64_t len,
+                              const data& d) noexcept -> char* {
+  const __m128i ten4 = _mm_load_si128(m128ptr(&d.ten4));
+  uint64_t scaled = (value * d.scale4[len]) >> 18;
+  __m128i s0 = _mm_set_epi64x(0, int64_t(scaled));  // digits 1..4
+  __m128i s1 = _mm_mul_epu32(s0, ten4);             // digits 5..8
+  __m128i s2 = _mm_mul_epu32(s1, ten4);             // digits 9..12
+  // Gather the high dwords in print order.
+  __m128i g = _mm_unpackhi_epi64(_mm_unpacklo_epi32(s0, s1),
+                                 _mm_srli_epi64(_mm_slli_si128(s2, 8), 32));
+  _mm_storeu_si128(
+      reinterpret_cast<__m128i*>(out),
+      _mm_or_si128(to_bcd_4x4(g, d), _mm_load_si128(m128ptr(&d.zeros))));
+  return out + len;
+}
+
 // Left-aligned head for a value < 1e8 (the 33-39-digit u128 top group): one
 // 8-digit BCD group, right-aligned in a u64, shifted down by the leading
 // zeros and stored as 8 bytes - the following padded chunks overwrite the
@@ -1077,7 +1113,7 @@ ZMIJ_INLINE auto write_unsigned(char* out, UInt value) noexcept -> char* {
   const auto* d = &static_data;
   ZMIJ_ASM(("" : "+r"(d)));  // Load constants from memory.
   if (sizeof(UInt) <= 4) {
-#if ZMIJ_USE_SSE4_1 || ZMIJ_USE_NEON
+#if ZMIJ_USE_SSE || ZMIJ_USE_NEON
     return write_body10(out, uint32_t(value), count_digits(uint32_t(value), *d),
                         *d);
 #else
