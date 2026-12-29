@@ -1729,6 +1729,27 @@ ZMIJ_INLINE auto read_short(const char* p, const char* last, uint64_t& dec_sig,
   return read_significand(p, int(e - p), dec_sig, dec_exp);
 }
 
+// Returns the end of the number at p: the first of the 32 bytes at p, which
+// must all be readable, that isn't 'e', 'E' or in ['+', '9'] other than ','.
+// Returns nullptr if there's none. Little-endian only.
+inline auto find_number_end(const char* p) noexcept -> const char* {
+  constexpr uint64_t ones = 0x0101010101010101, high = ones * 0x80;
+  auto zero_bytes = [=](uint64_t x) { return (x - ones) & ~x; };
+  for (int i = 0; i < 32; i += 8) {
+    uint64_t chars = 0;
+    memcpy(&chars, p + i, 8);
+    // The top bit of each such byte. Borrows and carries only go up from such
+    // a byte or an 'e', so the lowest set bit is exact, except after an 'e'
+    // where read_short then fails.
+    uint64_t outside =
+        (chars - ones * '+') | (chars + ones * (0x7f - '9')) | chars;
+    uint64_t ends = (outside | zero_bytes(chars ^ (ones * ','))) &
+                    ~zero_bytes((chars | (ones * 0x20)) ^ (ones * 'e')) & high;
+    if (ends != 0) return p + i + ctz(ends) / 8;
+  }
+  return nullptr;
+}
+
 // Parses "inf", "infinity", "nan" or "nan(chars)", ignoring case, at p.
 // Returns past it, or `first` if there's none.
 ZMIJ_NOINLINE auto parse_inf_nan(const char* first, const char* p,
@@ -2318,8 +2339,10 @@ auto read(const char* first, const char* last, double& value) noexcept
   const char* p = first + negative;
   uint64_t dec_sig = 0;
   int short_exp = 0;
-  if (!is_big_endian && p != last && last - p <= 25 &&
-      read_short(p, last, dec_sig, short_exp)) {
+  // Find where a number in a buffer ends so it can take the short path.
+  const char* end = last - p >= 32 ? find_number_end(p) : last;
+  if (!is_big_endian && end && end != p && end - p <= 25 &&
+      read_short(p, end, dec_sig, short_exp)) {
     if (short_exp == 0 && dec_sig < (uint64_t(1) << 53)) {
       // Exact, so independent of the rounding mode.
       double d = double(int64_t(dec_sig));
@@ -2327,7 +2350,7 @@ auto read(const char* first, const char* last, double& value) noexcept
     } else {
       store_bits(to_bits(dec_sig, short_exp, false), negative, value);
     }
-    return last;
+    return end;
   }
   digit_range integer = {p, scan_digits(p, last, dec_sig)};
   p = integer.last;
