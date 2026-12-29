@@ -105,6 +105,10 @@ if (TARGET benchmark::benchmark)
   add_executable(itoa-benchmark itoa-benchmark.cc)
   target_compile_features(itoa-benchmark PRIVATE cxx_std_20)
   target_link_libraries(itoa-benchmark fmt zmij benchmark::benchmark)
+
+  add_executable(read-benchmark read-benchmark.cc)
+  target_compile_features(read-benchmark PRIVATE cxx_std_20)
+  target_link_libraries(read-benchmark zmij benchmark::benchmark)
 else ()
   message(STATUS
     "Google Benchmark unavailable; skipping benchmark target")
