@@ -1478,6 +1478,14 @@ constexpr int max_exact_digits = 800;
 // Holds a side of the exact comparison: about max(10**801, 2**54 * 5**1124).
 constexpr int exact_limbs = 90;
 
+// Like to_binary, but also for zero and any dec_exp.
+ZMIJ_INLINE auto to_bits(uint64_t dec_sig, int64_t dec_exp,
+                         bool truncated) noexcept -> uint64_t {
+  if (dec_sig == 0 || dec_exp < min_dec_exp) return 0;
+  if (dec_exp > max_dec_exp) return inf_bits;
+  return to_binary(dec_sig, dec_exp, truncated);
+}
+
 // A range of decimal digits.
 struct digit_range {
   const char* first;
@@ -1556,29 +1564,162 @@ ZMIJ_INLINE void store_bits(uint64_t bits, bool negative,
 
 inline auto is_digit(char c) noexcept -> bool { return unsigned(c - '0') < 10; }
 
+// Loads 8 characters as digit values, the first in the lowest byte. Other
+// characters get values above 9.
+inline auto load_digits8(const char* p) noexcept -> uint64_t {
+  uint64_t chars = 0;
+  memcpy(&chars, p, 8);
+  if (is_big_endian) chars = byteswap(chars);
+  return chars ^ 0x3030303030303030;
+}
+
+// Like load_digits8 for 4 characters on a little-endian target.
+inline auto load_digits4(const char* p) noexcept -> uint32_t {
+  uint32_t chars = 0;
+  memcpy(&chars, p, 4);
+  return chars ^ 0x30303030;
+}
+
+// Returns the top bit of each byte above 9 in digits loaded as above. A carry
+// only goes up, so the lowest set bit marks the first non-digit.
+inline auto non_digits(uint64_t digits) noexcept -> uint64_t {
+  return (digits | (digits + 0x7676767676767676)) & 0x8080808080808080;
+}
+
+// Returns the number with 8 digit values, the first in the lowest byte.
+inline auto eight_digits_value(uint64_t digits) noexcept -> uint64_t {
+  // Combine adjacent digits into pairs, then the pairs into one number.
+  uint64_t pairs = digits * 10 + (digits >> 8);
+  constexpr uint64_t mask = 0x000000ff000000ff;
+  uint64_t a = (pairs & mask) * ((uint64_t(1000000) << 32) + 100);
+  uint64_t b = ((pairs >> 16) & mask) * ((uint64_t(10000) << 32) + 1);
+  return (a + b) >> 32;
+}
+
+// Erases the point at the byte whose top bit `mark` has in digits loaded as
+// above by shifting the digits before it over it, which puts a zero first.
+inline auto erase_point(uint64_t digits, uint64_t mark) noexcept -> uint64_t {
+  uint64_t keep = ~((mark >> 7) - 1) << 8;
+  return (digits & keep) | ((digits << 8) & ~keep);
+}
+
+// Like eight_digits_value for 4 digit values.
+inline auto four_digits_value(uint32_t digits) noexcept -> uint32_t {
+  uint32_t pairs = (digits * 10 + (digits >> 8)) & 0xff00ff;
+  return (pairs * 0x640001) >> 16;
+}
+
 // Appends the digits at p to dec_sig, which wraps around past 19 digits.
 // Returns a pointer past them.
 inline auto scan_digits(const char* p, const char* last,
                         uint64_t& dec_sig) noexcept -> const char* {
   while (last - p >= 8) {
-    uint64_t chars = 0;
-    memcpy(&chars, p, 8);
-    if (is_big_endian) chars = byteswap(chars);
-    // A byte below '0' borrows and one above '9' carries into its top bit.
-    uint64_t digits = chars - 0x3030303030303030;
-    if (((digits | (chars + 0x4646464646464646)) & 0x8080808080808080) != 0)
-      break;
-    // Combine adjacent digits into pairs, then the pairs into one number.
-    uint64_t pairs = digits * 10 + (digits >> 8);
-    constexpr uint64_t mask = 0x000000ff000000ff;
-    uint64_t a = (pairs & mask) * ((uint64_t(1000000) << 32) + 100);
-    uint64_t b = ((pairs >> 16) & mask) * ((uint64_t(10000) << 32) + 1);
-    dec_sig = dec_sig * 100000000 + ((a + b) >> 32);
+    uint64_t digits = load_digits8(p);
+    if (non_digits(digits) != 0) break;
+    dec_sig = dec_sig * 100000000 + eight_digits_value(digits);
     p += 8;
   }
   for (; p != last && is_digit(*p); ++p)
     dec_sig = dec_sig * 10 + uint64_t(*p - '0');
   return p;
+}
+
+// Reads a number of up to 25 characters that fills [p, last) with loads at
+// fixed offsets instead of a loop: up to 19 digits with an optional point, and
+// in a number of over 16 characters an optional e±dd or e±ddd exponent.
+// Returns false for anything else. Little-endian only.
+ZMIJ_INLINE auto read_short(const char* p, const char* last, uint64_t& dec_sig,
+                            int& dec_exp) noexcept -> bool {
+  int n = int(last - p);
+  dec_exp = 0;
+  if (n <= 3) {  // d, dd, ddd or d.d
+    unsigned a = unsigned(p[0] - '0'), b = unsigned(p[n / 2] - '0');
+    unsigned c = unsigned(p[n - 1] - '0');
+    bool point = n == 3 && p[1] == '.';
+    if (a > 9 || c > 9 || (b > 9 && !point)) return false;
+    dec_sig = n == 1 ? a : n == 2 || point ? a * 10 + c : a * 100 + b * 10 + c;
+    dec_exp = -int(point);
+    return true;
+  }
+  if (n == 4) {
+    uint32_t digits = load_digits4(p);
+    if (non_digits(digits) == 0) {
+      dec_sig = four_digits_value(digits);
+      return true;
+    }
+  }
+  if (n > 16) {
+    int three = (last[-5] | 0x20) == 'e';
+    const char* e = last - 4 - three;
+    if ((*e | 0x20) == 'e') {
+      unsigned sign = unsigned(e[1] - '+');  // 0 for '+' and 2 for '-'.
+      unsigned a = unsigned(e[2] - '0') * unsigned(three);
+      unsigned b = unsigned(last[-2] - '0'), c = unsigned(last[-1] - '0');
+      if ((sign & ~2u) | (a > 9) | (b > 9) | (c > 9)) return false;
+      dec_exp = (1 - int(sign)) * int(a * 100 + b * 10 + c);
+      n -= 4 + three;
+    }
+    if (n > 20) return false;
+    if (n >= 13) {
+      uint64_t head = load_digits4(p);
+      uint64_t mark = non_digits(head);
+      if (mark != 0) {
+        // A point in the first 4 characters: erase it and right-pad the rest
+        // with zeros to 20 digits.
+        uint64_t mid = load_digits8(p + 4);
+        uint64_t tail = load_digits8(p + n - 8) >> (8 * (20 - n));
+        int point = ctz(mark) / 8;
+        if (((mark & (mark - 1)) | non_digits(mid) | non_digits(tail)) != 0 ||
+            p[point] != '.')
+          return false;
+        head = erase_point(head, mark);
+        dec_sig =
+            four_digits_value(uint32_t(head)) * uint64_t(10000000000000000) +
+            eight_digits_value(mid) * 100000000 + eight_digits_value(tail);
+        dec_exp -= 19 - point;
+        return true;
+      }
+    }
+  } else if (p[1] == '.') {
+    // d.ddd: shift the units digit over the point and right-pad the fraction
+    // with zeros to 16 digits.
+    uint64_t x = n <= 8 ? load_digits4(p) | (uint64_t(load_digits4(last - 4))
+                                             << (8 * (n - 4)))
+                        : load_digits8(p);
+    uint64_t y = n <= 8 ? 0 : load_digits8(last - 8) >> (8 * (16 - n));
+    x = (x & ~uint64_t(0xffff)) | ((x & 0xff) << 8);
+    if ((non_digits(x) | non_digits(y)) != 0) return false;
+    dec_sig = eight_digits_value(x) * 100000000 + eight_digits_value(y);
+    dec_exp = -14;
+    return true;
+  }
+  // Right-align up to 8 characters after zeros, or take the first 8.
+  uint64_t x = n <= 8 ? (uint64_t(load_digits4(p)) << (8 * (8 - n))) |
+                            (uint64_t(load_digits4(p + n - 4)) << 32)
+                      : load_digits8(p);
+  uint64_t mark = non_digits(x);
+  if (mark != 0) {
+    int point = ctz(mark) / 8;
+    if ((mark & (mark - 1)) != 0 || ((x >> (8 * point)) & 0xff) != ('.' ^ '0'))
+      return false;
+    x = erase_point(x, mark);
+    dec_exp -= (n <= 8 ? 7 : n - 1) - point;
+  } else if (n > 19) {
+    return false;
+  }
+  uint64_t value = eight_digits_value(x);
+  if (n > 8) {
+    // The rest: up to 8 characters right-aligned after zeros, then 8 more.
+    int k = (n - 9) % 8 + 1;
+    uint64_t y = load_digits8(p + k) & (~uint64_t(0) << (8 * (8 - k)));
+    uint64_t z = n > 16 ? load_digits8(p + n - 8) : 0;
+    if ((non_digits(y) | non_digits(z)) != 0) return false;
+    value = value * pow10s[n - 8] +
+            (n > 16 ? eight_digits_value(y) * 100000000 + eight_digits_value(z)
+                    : eight_digits_value(y));
+  }
+  dec_sig = value;
+  return true;
 }
 
 // Parses "inf", "infinity", "nan" or "nan(chars)", ignoring case, at p.
@@ -2169,6 +2310,18 @@ auto read(const char* first, const char* last, double& value) noexcept
   bool negative = first != last && *first == '-';
   const char* p = first + negative;
   uint64_t dec_sig = 0;
+  int short_exp = 0;
+  if (!is_big_endian && p != last && last - p <= 25 &&
+      read_short(p, last, dec_sig, short_exp)) {
+    if (short_exp == 0 && dec_sig < (uint64_t(1) << 53)) {
+      // Exact, so independent of the rounding mode.
+      double d = double(int64_t(dec_sig));
+      value = negative ? -d : d;
+    } else {
+      store_bits(to_bits(dec_sig, short_exp, false), negative, value);
+    }
+    return last;
+  }
   digit_range integer = {p, scan_digits(p, last, dec_sig)};
   p = integer.last;
   digit_range fraction = {p, p};
@@ -2202,20 +2355,9 @@ auto read(const char* first, const char* last, double& value) noexcept
     }
   }
 
-  if (dec_sig == 0) {
-    store_bits(0, negative, value);
-    return p;
-  }
-  uint64_t bits = 0;
-  if ZMIJ_UNLIKELY (dec_exp < min_dec_exp) {
-    bits = 0;
-  } else if ZMIJ_UNLIKELY (dec_exp > max_dec_exp) {
-    bits = inf_bits;
-  } else {
-    bits = to_binary(dec_sig, dec_exp, truncated);
-    if ZMIJ_UNLIKELY ((bits & needs_exact) != 0)
-      bits = round_exact(integer, fraction, last_exp, bits & ~needs_exact);
-  }
+  uint64_t bits = to_bits(dec_sig, dec_exp, truncated);
+  if ZMIJ_UNLIKELY ((bits & needs_exact) != 0)
+    bits = round_exact(integer, fraction, last_exp, bits & ~needs_exact);
   // to_binary rounds up to infinity at most.
   assert(bits <= inf_bits);
   store_bits(bits, negative, value);
