@@ -85,9 +85,12 @@ auto write_hex(char* out, size_t n, float value) noexcept -> char* {
 #include <stdint.h>  // uint64_t
 #include <stdio.h>   // snprintf
 #include <stdlib.h>  // atoi, strtod, strtof, strtold
+#include <string.h>  // memcpy
 
+#include <cfenv>   // fesetround
 #include <cmath>   // std::ldexp, std::isinf
 #include <limits>  // std::numeric_limits
+#include <random>  // std::mt19937_64
 #include <string>  // std::string
 #include <vector>  // std::vector
 
@@ -1411,6 +1414,223 @@ TEST(double_test, write_hex_no_buffer) {
   char* end = zmij::write_hex(buf, sizeof(buf), -1.5);
   EXPECT_EQ(std::string(buf, end), "-0x1");
 }
+
+#if !ZMIJ_C
+namespace {
+
+auto to_bits(double value) -> uint64_t {
+  uint64_t bits = 0;
+  memcpy(&bits, &value, sizeof(value));
+  return bits;
+}
+
+auto from_bits(uint64_t bits) -> double {
+  double value = 0;
+  memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+// Reads `s` into `value` and returns the number of characters read.
+auto read(const std::string& s, double& value) -> size_t {
+  return size_t(zmij::read(s.data(), s.data() + s.size(), value) - s.data());
+}
+
+auto read_bits(const std::string& s) -> uint64_t {
+  double value = 0;
+  read(s, value);
+  return to_bits(value);
+}
+
+// Returns the exact decimal value of n * 2**exp, with a point.
+auto to_exact_decimal(uint64_t n, int exp) -> std::string {
+  std::vector<uint32_t> limbs;  // Little-endian base-10**9 digits.
+  for (; n != 0; n /= 1000000000) limbs.push_back(uint32_t(n % 1000000000));
+  auto mul = [&](uint32_t factor) {
+    uint64_t carry = 0;
+    for (uint32_t& limb : limbs) {
+      uint64_t product = uint64_t(limb) * factor + carry;
+      limb = uint32_t(product % 1000000000);
+      carry = product / 1000000000;
+    }
+    for (; carry != 0; carry /= 1000000000)
+      limbs.push_back(uint32_t(carry % 1000000000));
+  };
+  // n * 2**exp is n * 5**-exp * 10**exp for a negative exp.
+  for (int i = exp; i > 0; i -= 29) mul(uint32_t(1) << (i < 29 ? i : 29));
+  for (int i = -exp; i > 0; i -= 13) {
+    uint32_t factor = 1;
+    for (int j = 0; j < (i < 13 ? i : 13); ++j) factor *= 5;
+    mul(factor);
+  }
+  std::string s = std::to_string(limbs.back());
+  for (size_t i = limbs.size() - 1; i-- > 0;) {
+    std::string limb = std::to_string(limbs[i]);
+    s += std::string(9 - limb.size(), '0') + limb;
+  }
+  if (exp >= 0) return s + ".";
+  size_t num_frac = size_t(-exp);
+  if (s.size() <= num_frac) s.insert(0, num_frac + 1 - s.size(), '0');
+  return s.insert(s.size() - num_frac, ".");
+}
+
+// Returns the midpoint between a nonnegative finite `bits` and the next double.
+auto midpoint(uint64_t bits) -> std::string {
+  uint64_t raw_exp = bits >> 52, sig = bits & ((uint64_t(1) << 52) - 1);
+  int bin_exp = raw_exp == 0 ? -1074 : int(raw_exp) - 1075;
+  if (raw_exp != 0) sig |= uint64_t(1) << 52;
+  return to_exact_decimal(2 * sig + 1, bin_exp - 1);
+}
+
+// Returns the decimal `s` with a point minus one unit in its last place,
+// followed by a 9.
+auto just_below(std::string s) -> std::string {
+  size_t i = s.size();
+  while (s[--i] == '0' || s[i] == '.') {
+    if (s[i] == '0') s[i] = '9';
+  }
+  --s[i];
+  return s + "9";
+}
+
+}  // namespace
+
+TEST(read_test, syntax) {
+  struct test_case {
+    const char* input;
+    size_t end;
+    double value;
+  };
+  double inf = std::numeric_limits<double>::infinity();
+  double nan = std::numeric_limits<double>::quiet_NaN();
+  test_case cases[] = {
+      {"", 0, 42},          {"-", 0, 42},         {"+1", 0, 42},
+      {".", 0, 42},         {"-.", 0, 42},        {"e5", 0, 42},
+      {" 1", 0, 42},        {"1", 1, 1},          {"-1", 2, -1},
+      {"-0", 2, -0.0},      {"007", 3, 7},        {".5", 2, 0.5},
+      {"5.", 2, 5},         {"1.2.3", 3, 1.2},    {"1e5", 3, 1e5},
+      {"1E+5", 4, 1e5},     {"1e-5", 4, 1e-5},    {"1e", 1, 1},
+      {"1e+", 1, 1},        {"1ex", 1, 1},        {"1.5e+x", 3, 1.5},
+      {"1 ", 1, 1},         {"0x10", 1, 0},       {"1,5", 1, 1},
+      {"1e5.5", 3, 1e5},    {"inf", 3, inf},      {"-INF", 4, -inf},
+      {"Infinity", 8, inf}, {"infinit", 3, inf},  {"in", 0, 42},
+      {"+inf", 0, 42},      {"nan", 3, nan},      {"-NaN", 4, -nan},
+      {"nan()", 5, nan},    {"nan(a_1)", 8, nan}, {"nan(", 3, nan},
+      {"nan(a b)", 3, nan}, {"nan)", 3, nan},     {"na", 0, 42},
+  };
+  for (const test_case& c : cases) {
+    double value = 42;
+    EXPECT_EQ(read(c.input, value), c.end) << c.input;
+    EXPECT_EQ(to_bits(value), to_bits(c.value)) << c.input;
+  }
+}
+
+TEST(read_test, values) {
+  struct test_case {
+    const char* input;
+    double value;
+  };
+  double inf = std::numeric_limits<double>::infinity();
+  test_case cases[] = {
+      {"0.1", 0.1},
+      {"123456789012345678901234567890", 123456789012345678901234567890.0},
+      {"9007199254740993", 9007199254740992.0},
+      {"9007199254740995", 9007199254740996.0},
+      {"90071992547409930e-1", 9007199254740992.0},
+      {"3602879701896398e1", 36028797018963984.0},
+      {"2.2250738585072011e-308", 2.2250738585072011e-308},
+      {"4.9406564584124654e-324", 4.9406564584124654e-324},
+      {"2.4703282292062327e-324", 0.0},
+      {"2.4703282292062328e-324", 4.9406564584124654e-324},
+      {"1.7976931348623158e308", 1.7976931348623157e308},
+      {"1.7976931348623159e308", inf},
+      {"1e309", inf},
+      {"-1e400", -inf},
+      {"1e-400", 0.0},
+      {"-1e-400", -0.0},
+      {"0e999999", 0.0},
+      {"1e999999999999999999", inf},
+      {"1e-999999999999999999", 0.0},
+      {"0.0000001e7", 1.0},
+  };
+  for (const test_case& c : cases)
+    EXPECT_EQ(read_bits(c.input), to_bits(c.value)) << c.input;
+}
+
+TEST(read_test, round_trip) {
+  std::mt19937_64 rng(1);
+  for (int i = 0; i < 100000; ++i) {
+    uint64_t bits = rng() % 0x7ff0000000000000;
+    double value = from_bits(bits);
+    EXPECT_EQ(read_bits(to_shortest(value)), bits) << to_shortest(value);
+    char buffer[32];
+    snprintf(buffer, sizeof(buffer), "%.17g", value);
+    EXPECT_EQ(read_bits(buffer), bits) << buffer;
+  }
+}
+
+TEST(read_test, matches_strtod) {
+  std::mt19937_64 rng(2);
+  for (int i = 0; i < 100000; ++i) {
+    // Mostly short significands, sometimes long ones that need truncation.
+    int num_digits = int(rng() % 8 == 0 ? 1 + rng() % 1000 : 1 + rng() % 25);
+    std::string s = rng() % 2 == 0 ? "" : "-";
+    for (int j = 0; j < num_digits; ++j) s += char('0' + rng() % 10);
+    s.insert(s.size() - rng() % (size_t(num_digits) + 1), ".");
+    s += "e" + std::to_string(int(rng() % 700) - 350 - num_digits / 2);
+    EXPECT_EQ(read_bits(s), to_bits(::strtod(s.c_str(), nullptr))) << s;
+  }
+}
+
+TEST(read_test, midpoints) {
+  std::mt19937_64 rng(3);
+  std::vector<uint64_t> lower_bits;
+  // Subnormals, the smallest normals, the largest finite and powers of two.
+  for (uint64_t bits = 0; bits < 100; ++bits) lower_bits.push_back(bits);
+  for (uint64_t bits = (uint64_t(1) << 52) - 50;
+       bits < (uint64_t(1) << 52) + 50; ++bits)
+    lower_bits.push_back(bits);
+  for (uint64_t bits = 0x7fefffffffffffce; bits <= 0x7fefffffffffffff; ++bits)
+    lower_bits.push_back(bits);
+  for (uint64_t raw_exp = 1; raw_exp < 0x7ff; raw_exp += 7) {
+    lower_bits.push_back(raw_exp << 52);
+    lower_bits.push_back((raw_exp << 52) - 1);
+  }
+  for (int i = 0; i < 2000; ++i)
+    lower_bits.push_back(rng() % 0x7fefffffffffffff);
+  for (uint64_t lower : lower_bits) {
+    std::string mid = midpoint(lower);
+    uint64_t upper = lower + 1, even = (lower & 1) == 0 ? lower : upper;
+    EXPECT_EQ(read_bits(mid), even) << mid;
+    EXPECT_EQ(read_bits("-" + mid), even | (uint64_t(1) << 63)) << mid;
+    EXPECT_EQ(read_bits(mid + "0000000000000000000001"), upper) << mid;
+    EXPECT_EQ(read_bits(just_below(mid)), lower) << mid;
+  }
+}
+
+TEST(read_test, rounding_mode) {
+  std::mt19937_64 rng(4);
+  std::vector<std::string> inputs = {"0.1",    "2.5",
+                                     "1e23",   "9007199254740993",
+                                     "1e-320", "1.7976931348623158e308"};
+  for (int i = 0; i < 1000; ++i) {
+    uint64_t bits = rng() % 0x7fefffffffffffff;
+    char buffer[32];
+    snprintf(buffer, sizeof(buffer), "%.*g", int(1 + rng() % 20),
+             from_bits(bits));
+    inputs.push_back(buffer);
+    inputs.push_back(midpoint(bits));
+  }
+  std::vector<uint64_t> expected;
+  for (const std::string& s : inputs) expected.push_back(read_bits(s));
+  for (int mode : {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+    ASSERT_EQ(fesetround(mode), 0);
+    std::vector<uint64_t> actual;
+    for (const std::string& s : inputs) actual.push_back(read_bits(s));
+    fesetround(FE_TONEAREST);
+    EXPECT_EQ(actual, expected) << mode;
+  }
+}
+#endif  // !ZMIJ_C
 
 auto main(int argc, char** argv) -> int {
   testing::InitGoogleTest(&argc, argv);
