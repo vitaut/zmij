@@ -176,7 +176,6 @@ struct head4_tables {
   }
 };
 struct u64_lane_tables {
-  uint128 k1e4 = {10000, 10000};  // 10^4 in each qword lane's low dword
   // ceil(2^90 / 1e8), a memory operand for both splits: x * it has x / 1e8
   // above bit 90 and (x mod 1e8) / 1e8 below, exact to x * 0.0076 / 2^90.
   uint64_t mul90 = 12379400392853802749ull;
@@ -378,11 +377,11 @@ struct data {
 #  else
   uint128 hundred = splat32(100);
   uint128 moddiv10 = splat16(10 * (1 << 8) - 1);
-  uint128 ten4 = splat64(10000);
 #  endif  // ZMIJ_USE_SSE4_1
   uint128 div10k = splat64(div10k_sig);
   uint128 neg10k = splat64(::neg10k);
   uint128 zeros = splat64(::zeros);
+  uint128 ten4 = splat64(10000);
 #  if !ZMIJ_USE_SSE4_1
   // 10^lz for lz = 16 - len in [0, 15]: scaling a len-digit value by it moves
   // the MSD into the top digit of the 16-digit field.
@@ -1177,10 +1176,10 @@ ZMIJ_INLINE auto write_unsigned(char* out, UInt value) noexcept -> char* {
   uint64_t g1 = uint64_t(p2 >> 90);       // digits 1..4, <= 1844
   uint32_t f_a = uint32_t(p2 >> 58) + 1;  // digits 5..12
 
-  const __m128i k1e4 = _mm_load_si128(m128ptr(&d->u64_lane.k1e4));
+  const __m128i ten4 = _mm_load_si128(m128ptr(&d->ten4));
   __m128i x = _mm_set_epi64x(int64_t(f_b), int64_t(f_a));  // lane 0 a
-  __m128i s1 = _mm_mul_epu32(x, k1e4);   // G2 | G4 in the high dwords
-  __m128i s2 = _mm_mul_epu32(s1, k1e4);  // G3 | G5
+  __m128i s1 = _mm_mul_epu32(x, ten4);   // G2 | G4 in the high dwords
+  __m128i s2 = _mm_mul_epu32(s1, ten4);  // G3 | G5
   __m128i g = _mm_castps_si128(_mm_shuffle_ps(
       _mm_castsi128_ps(s1), _mm_castsi128_ps(s2), _MM_SHUFFLE(3, 1, 3, 1)));
 #  if ZMIJ_USE_SSE4_1
