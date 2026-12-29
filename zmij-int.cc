@@ -933,8 +933,9 @@ ZMIJ_INLINE auto write_body10(char* out, uint32_t value, uint64_t len,
   __m128i s1 = _mm_mul_epu32(s0, ten4);             // digits 5..8
   __m128i s2 = _mm_mul_epu32(s1, ten4);             // digits 9..12
   // Gather the high dwords in print order.
-  __m128i g = _mm_unpackhi_epi64(_mm_unpacklo_epi32(s0, s1),
-                                 _mm_srli_epi64(_mm_slli_si128(s2, 8), 32));
+  __m128i g = _mm_castps_si128(
+      _mm_shuffle_ps(_mm_castsi128_ps(_mm_unpacklo_epi32(s0, s1)),
+                     _mm_castsi128_ps(s2), _MM_SHUFFLE(2, 1, 3, 2)));
   _mm_storeu_si128(
       reinterpret_cast<__m128i*>(out),
       _mm_or_si128(to_bcd_4x4(g, d), _mm_load_si128(m128ptr(&d.zeros))));
