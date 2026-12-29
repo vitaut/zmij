@@ -1624,21 +1624,19 @@ inline auto scan_digits(const char* p, const char* last,
   return p;
 }
 
-// Reads a number of up to 25 characters that fills [p, last) with loads at
-// fixed offsets instead of a loop: up to 19 digits with an optional point, and
-// in a number of over 16 characters an optional e±dd or e±ddd exponent.
-// Returns false for anything else. Little-endian only.
-ZMIJ_INLINE auto read_short(const char* p, const char* last, uint64_t& dec_sig,
-                            int& dec_exp) noexcept -> bool {
-  int n = int(last - p);
-  dec_exp = 0;
+// Reads a significand of n characters at p, up to 19 digits with an optional
+// point, with loads at fixed offsets instead of a loop. Subtracts the number of
+// digits after the point from dec_exp. Returns false for anything else.
+// Little-endian only.
+ZMIJ_INLINE auto read_significand(const char* p, int n, uint64_t& dec_sig,
+                                  int& dec_exp) noexcept -> bool {
   if (n <= 3) {  // d, dd, ddd or d.d
     unsigned a = unsigned(p[0] - '0'), b = unsigned(p[n / 2] - '0');
     unsigned c = unsigned(p[n - 1] - '0');
     bool point = n == 3 && p[1] == '.';
     if (a > 9 || c > 9 || (b > 9 && !point)) return false;
     dec_sig = n == 1 ? a : n == 2 || point ? a * 10 + c : a * 100 + b * 10 + c;
-    dec_exp = -int(point);
+    dec_exp -= int(point);
     return true;
   }
   if (n == 4) {
@@ -1648,49 +1646,37 @@ ZMIJ_INLINE auto read_short(const char* p, const char* last, uint64_t& dec_sig,
       return true;
     }
   }
-  if (n > 16) {
-    int three = (last[-5] | 0x20) == 'e';
-    const char* e = last - 4 - three;
-    if ((*e | 0x20) == 'e') {
-      unsigned sign = unsigned(e[1] - '+');  // 0 for '+' and 2 for '-'.
-      unsigned a = unsigned(e[2] - '0') * unsigned(three);
-      unsigned b = unsigned(last[-2] - '0'), c = unsigned(last[-1] - '0');
-      if ((sign & ~2u) | (a > 9) | (b > 9) | (c > 9)) return false;
-      dec_exp = (1 - int(sign)) * int(a * 100 + b * 10 + c);
-      n -= 4 + three;
-    }
-    if (n > 20) return false;
-    if (n >= 13) {
-      uint64_t head = load_digits4(p);
-      uint64_t mark = non_digits(head);
-      if (mark != 0) {
-        // A point in the first 4 characters: erase it and right-pad the rest
-        // with zeros to 20 digits.
-        uint64_t mid = load_digits8(p + 4);
-        uint64_t tail = load_digits8(p + n - 8) >> (8 * (20 - n));
-        int point = ctz(mark) / 8;
-        if (((mark & (mark - 1)) | non_digits(mid) | non_digits(tail)) != 0 ||
-            p[point] != '.')
-          return false;
-        head = erase_point(head, mark);
-        dec_sig =
-            four_digits_value(uint32_t(head)) * uint64_t(10000000000000000) +
-            eight_digits_value(mid) * 100000000 + eight_digits_value(tail);
-        dec_exp -= 19 - point;
-        return true;
-      }
+  if (n > 20) return false;
+  if (n >= 17) {
+    uint64_t head = load_digits4(p);
+    uint64_t mark = non_digits(head);
+    if (mark != 0) {
+      // A point in the first 4 characters: erase it and right-pad the rest
+      // with zeros to 20 digits.
+      uint64_t mid = load_digits8(p + 4);
+      uint64_t tail = load_digits8(p + n - 8) >> (8 * (20 - n));
+      int point = ctz(mark) / 8;
+      if (((mark & (mark - 1)) | non_digits(mid) | non_digits(tail)) != 0 ||
+          p[point] != '.')
+        return false;
+      head = erase_point(head, mark);
+      dec_sig =
+          four_digits_value(uint32_t(head)) * uint64_t(10000000000000000) +
+          eight_digits_value(mid) * 100000000 + eight_digits_value(tail);
+      dec_exp -= 19 - point;
+      return true;
     }
   } else if (p[1] == '.') {
     // d.ddd: shift the units digit over the point and right-pad the fraction
     // with zeros to 16 digits.
-    uint64_t x = n <= 8 ? load_digits4(p) | (uint64_t(load_digits4(last - 4))
+    uint64_t x = n <= 8 ? load_digits4(p) | (uint64_t(load_digits4(p + n - 4))
                                              << (8 * (n - 4)))
                         : load_digits8(p);
-    uint64_t y = n <= 8 ? 0 : load_digits8(last - 8) >> (8 * (16 - n));
+    uint64_t y = n <= 8 ? 0 : load_digits8(p + n - 8) >> (8 * (16 - n));
     x = (x & ~uint64_t(0xffff)) | ((x & 0xff) << 8);
     if ((non_digits(x) | non_digits(y)) != 0) return false;
     dec_sig = eight_digits_value(x) * 100000000 + eight_digits_value(y);
-    dec_exp = -14;
+    dec_exp -= 14;
     return true;
   }
   // Right-align up to 8 characters after zeros, or take the first 8.
@@ -1720,6 +1706,27 @@ ZMIJ_INLINE auto read_short(const char* p, const char* last, uint64_t& dec_sig,
   }
   dec_sig = value;
   return true;
+}
+
+// Reads a number of up to 25 characters that fills [p, last): a significand
+// as above with an optional e±dd or e±ddd exponent. Returns false for anything
+// else.
+ZMIJ_INLINE auto read_short(const char* p, const char* last, uint64_t& dec_sig,
+                            int& dec_exp) noexcept -> bool {
+  dec_exp = 0;
+  if (read_significand(p, int(last - p), dec_sig, dec_exp)) return true;
+  // Retry without an exponent at the end, which most short numbers lack.
+  if (last - p < 5) return false;
+  int three = (last[-5] | 0x20) == 'e';
+  const char* e = last - 4 - three;
+  unsigned sign = unsigned(e[1] - '+');  // 0 for '+' and 2 for '-'.
+  unsigned a = unsigned(e[2] - '0') * unsigned(three);
+  unsigned b = unsigned(last[-2] - '0'), c = unsigned(last[-1] - '0');
+  if ((*e | 0x20) != 'e' || ((sign & ~2u) | (a > 9) | (b > 9) | (c > 9)) ||
+      e == p)
+    return false;
+  dec_exp = (1 - int(sign)) * int(a * 100 + b * 10 + c);
+  return read_significand(p, int(e - p), dec_sig, dec_exp);
 }
 
 // Parses "inf", "infinity", "nan" or "nan(chars)", ignoring case, at p.
