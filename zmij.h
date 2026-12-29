@@ -787,6 +787,29 @@ struct bigint {
     }
     if (n != 0) mul(pow10_data<>::pow5[n]);
   }
+
+  // Adds `value` in place.
+  ZMIJ_CONSTEXPR void add(uint32_t value) noexcept {
+    uint64_t carry = value;
+    for (int i = 0; i < num_limbs && carry != 0; ++i) {
+      uint64_t sum = limbs[i] + carry;
+      limbs[i] = uint32_t(sum);
+      carry = sum >> 32;
+    }
+    if (carry == 0) return;
+    assert(num_limbs < max_limbs);
+    limbs[num_limbs++] = uint32_t(carry);
+  }
+
+  // Returns a negative, zero or positive value if *this <, == or > `other`.
+  ZMIJ_CONSTEXPR auto compare(const bigint& other) const noexcept -> int {
+    if (num_limbs != other.num_limbs)
+      return num_limbs < other.num_limbs ? -1 : 1;
+    for (int i = num_limbs - 1; i >= 0; --i) {
+      if (limbs[i] != other.limbs[i]) return limbs[i] < other.limbs[i] ? -1 : 1;
+    }
+    return 0;
+  }
 };
 
 // Emits n's decimal digits (most significant first) ending at `end`, consuming
@@ -1642,6 +1665,16 @@ inline auto write_hex(char* out, size_t n, long_double value) noexcept
   if (n >= sizeof(buffer)) return detail::write_hex(out, value);
   return detail::copy_clamped(out, n, buffer, detail::write_hex(buffer, value));
 }
+
+/// Parses a decimal number in [`first`, `last`) into `value`: an optional '-',
+/// digits with an optional '.' and an optional exponent, or "inf", "infinity",
+/// "nan" or "nan(chars)", ignoring case. The result is correctly rounded in
+/// any rounding mode, and an infinity or zero if out of range.
+///
+/// Returns a pointer past the parsed characters, or `first` if there is no
+/// number.
+auto read(const char* first, const char* last, double& value) noexcept
+    -> const char*;
 
 }  // namespace zmij
 

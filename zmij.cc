@@ -1365,6 +1365,243 @@ auto write_fixed_big(char* buffer, uint64_t bin_sig, int bin_exp,
   return buffer + 2 + lead_zeros + num_digits;
 }
 
+// 10**dec_exp for dec_exp in [-342, -308] is 10**(dec_exp + 71) * 10**-71
+// rounded down, plus bit dec_exp + 342, as those powers are below the table.
+constexpr uint64_t low_pow10_fixups = 0x6f8e673eb;
+
+ZMIJ_NOINLINE auto compute_low_pow10(int dec_exp) noexcept -> uint128 {
+  assert(dec_exp >= -342 && dec_exp < -307);
+  uint128 a = static_data.pow10_significands[dec_exp + 71];
+  uint128 b = static_data.pow10_significands[-71];
+  uint128_t lo_lo = umul128(a.lo, b.lo), lo_hi = umul128(a.lo, b.hi);
+  uint128_t hi_lo = umul128(a.hi, b.lo), hi_hi = umul128(a.hi, b.hi);
+  uint128_t mid =
+      uint128_t(uint64_t(lo_hi)) + uint64_t(hi_lo) + uint64_t(lo_lo >> 64);
+  uint128_t top = hi_hi + uint64_t(lo_hi >> 64) + uint64_t(hi_lo >> 64) +
+                  uint64_t(mid >> 64);
+  uint64_t r1 = uint64_t(mid), r2 = uint64_t(top), r3 = uint64_t(top >> 64);
+  if ((r3 >> 63) == 0) {
+    r3 = r3 << 1 | r2 >> 63;
+    r2 = r2 << 1 | r1 >> 63;
+  }
+  uint64_t lo = r2 + ((low_pow10_fixups >> (dec_exp + 342)) & 1);
+  return {r3 + (lo < r2), lo};
+}
+
+// Returns the 128-bit significand of 10**dec_exp rounded down for dec_exp in
+// [-342, 341].
+ZMIJ_INLINE auto get_pow10(int dec_exp) noexcept -> uint128 {
+  if (dec_exp < -307) return compute_low_pow10(dec_exp);
+  return static_data.pow10_significands[dec_exp_type(dec_exp)];
+}
+
+// floor(log2(10**dec_exp)) for dec_exp in [-399, 399].
+constexpr auto log2_pow10(int64_t dec_exp) noexcept -> int64_t {
+  return (dec_exp * 217706) >> 16;
+}
+
+// dec_sig * 10**dec_exp rounds to zero below min_dec_exp and overflows above
+// max_dec_exp for any nonzero dec_sig < 2**64.
+constexpr int min_dec_exp = -342, max_dec_exp = 308;
+constexpr uint64_t inf_bits = uint64_t(float_traits<double>::exp_mask)
+                              << float_traits<double>::num_sig_bits;
+
+// Set in a to_binary result whose low bits are the lower of the two
+// candidates that only the exact comparison can pick from.
+constexpr uint64_t needs_exact = uint64_t(1) << 63;
+
+// Handles the cases to_binary punts on: a product too close to a midpoint for
+// one multiply, a possible tie and a subnormal result.
+ZMIJ_NOINLINE auto to_binary_slow(uint64_t norm_sig, int64_t dec_exp,
+                                  int lz) noexcept -> uint64_t {
+  using traits = float_traits<double>;
+  uint128 pow10 = get_pow10(int(dec_exp));
+  // hi:lo:low is norm_sig * pow10 exactly, at most norm_sig below the true
+  // norm_sig * 10**dec_exp.
+  uint128 top = umul192_hi128(pow10.hi, pow10.lo, norm_sig);
+  uint64_t hi = top.hi, lo = top.lo, low = norm_sig * pow10.lo;
+  // The table holds 10**dec_exp exactly for dec_exp in [0, 55].
+  bool exact = dec_exp >= 0 && dec_exp <= 55;
+  int upper = int(hi >> 63);
+  int shift = upper + 61 - traits::num_sig_bits;
+  int64_t exp = log2_pow10(dec_exp) + upper - lz + 63 + traits::exp_bias;
+  if (exp >= traits::exp_mask) return inf_bits;
+  if (exp <= 0) {  // A subnormal rounds at a higher bit.
+    if (1 - exp >= 64 - shift) {
+      // Only a midpoint at 2**64 (the round bit just above hi) is in reach.
+      bool ambiguous = 1 - exp == 64 - shift && hi == ~uint64_t(0) &&
+                       lo == ~uint64_t(0) && !exact;
+      return ambiguous ? needs_exact : 0;
+    }
+    shift += int(1 - exp);
+    exp = 1;
+  }
+  uint64_t sig = hi >> shift;  // The significand and the round bit.
+  uint64_t below = hi & ((uint64_t(1) << shift) - 1);
+  uint64_t lower = (uint64_t(exp - 1) << traits::num_sig_bits) + (sig >> 1);
+  if ((sig & 1) == 0) {
+    // The true value, below hi:lo:low + 2**64, reaches the midpoint only if
+    // every bit between them is set.
+    bool ambiguous =
+        below == (uint64_t(1) << shift) - 1 && lo == ~uint64_t(0) && !exact;
+    return ambiguous ? needs_exact | lower : lower;
+  }
+  bool tie = below == 0 && lo == 0 && low == 0 && exact;
+  return lower + uint64_t(!tie || ((sig >> 1) & 1) != 0);
+}
+
+// Converts nonzero dec_sig * 10**dec_exp (dec_exp in range) to bits with one
+// multiply (Eisel-Lemire); >= inf_bits on overflow, or see needs_exact.
+ZMIJ_INLINE auto to_binary(uint64_t dec_sig, int64_t dec_exp) noexcept
+    -> uint64_t {
+  using traits = float_traits<double>;
+  int lz = clz(dec_sig);
+  uint64_t norm_sig = dec_sig << lz;
+  uint64_t hi = uint64_t(umul128(norm_sig, get_pow10(int(dec_exp)).hi) >> 64);
+  int upper = int(hi >> 63);
+  int shift = upper + 61 - traits::num_sig_bits;  // Bits below the round bit.
+  int64_t exp = log2_pow10(dec_exp) + upper - lz + 63 + traits::exp_bias;
+  // The true value is less than 2**64 above hi:lo, so only all ones below the
+  // round bit can cross a midpoint, and all zeros with it set may be a tie.
+  uint64_t round_bits = hi & ((uint64_t(2) << shift) - 1);
+  uint64_t below_half = (uint64_t(1) << shift) - 1;
+  // A subnormal or infinite result fails the exponent check.
+  if ZMIJ_UNLIKELY (round_bits - below_half <= 1 ||
+                    uint64_t(exp - 1) >= uint64_t(traits::exp_mask - 1))
+    return to_binary_slow(norm_sig, dec_exp, lz);
+  return (uint64_t(exp - 1) << traits::num_sig_bits) +
+         (((hi >> shift) + 1) >> 1);
+}
+
+// Enough digits to decide any midpoint, which has at most 767 significant
+// digits, plus one for the rest.
+constexpr int max_exact_digits = 800;
+// Holds a side of the exact comparison: about max(10**801, 2**54 * 5**1124).
+constexpr int exact_limbs = 90;
+
+// A range of decimal digits.
+struct digit_range {
+  const char* first;
+  const char* last;
+};
+
+// Returns b or the next double up, whichever the significand with `integer`
+// and `fraction` digits times 10**e rounds to, given that it's one of them.
+ZMIJ_NOINLINE auto round_exact(digit_range integer, digit_range fraction,
+                               int64_t e, uint64_t b) noexcept -> uint64_t {
+  using traits = float_traits<double>;
+  uint32_t limbs[exact_limbs];
+  bigint d(0, limbs, exact_limbs);
+  int num_digits = 0;
+  uint32_t group = 0;
+  int group_size = 0;
+  bool sticky = false;
+  digit_range ranges[] = {integer, fraction};
+  for (digit_range range : ranges) {
+    for (const char* p = range.first; p != range.last; ++p) {
+      uint32_t digit = uint32_t(*p - '0');
+      if (num_digits == 0 && digit == 0) continue;
+      if (num_digits == max_exact_digits) {
+        ++e;
+        sticky |= digit != 0;
+        continue;
+      }
+      ++num_digits;
+      group = group * 10 + digit;
+      if (++group_size < 9) continue;
+      d.mul(1000000000);
+      d.add(group);
+      group = 0;
+      group_size = 0;
+    }
+  }
+  if (group_size != 0) {
+    d.mul(uint32_t(pow10s[group_size]));
+    d.add(group);
+  }
+  if (sticky) {
+    d.mul(10);
+    d.add(1);
+    --e;
+  }
+  uint64_t raw_exp = b >> traits::num_sig_bits;
+  uint64_t sig = b & (traits::implicit_bit - 1);
+  int64_t bin_exp = 1 - traits::exp_offset;
+  if (raw_exp != 0) {
+    sig |= traits::implicit_bit;
+    bin_exp = int64_t(raw_exp) - traits::exp_offset;
+  }
+  // Compare d * 10**e with the midpoint (2 * sig + 1) * 2**(bin_exp - 1).
+  uint32_t mid_limbs[exact_limbs];
+  bigint mid(2 * sig + 1, mid_limbs, exact_limbs);
+  if (e >= 0)
+    d.mul_pow5(int(e));
+  else
+    mid.mul_pow5(int(-e));
+  int64_t shift = bin_exp - 1 - e;
+  if (shift >= 0)
+    mid.shl(int(shift));
+  else
+    d.shl(int(-shift));
+  int cmp = d.compare(mid);
+  return cmp < 0 ? b : cmp > 0 ? b + 1 : b + (b & 1);
+}
+
+// Stores rather than returns a double so that clang keeps the bits in integer
+// registers instead of moving them to floating-point ones.
+ZMIJ_INLINE void store_bits(uint64_t bits, bool negative,
+                            double& value) noexcept {
+  bits |= uint64_t(negative) << 63;
+  memcpy(&value, &bits, sizeof(value));
+}
+
+inline auto is_digit(char c) noexcept -> bool { return unsigned(c - '0') < 10; }
+
+// Parses "inf", "infinity", "nan" or "nan(chars)", ignoring case, at p.
+// Returns past it, or `first` if there's none.
+ZMIJ_NOINLINE auto parse_inf_nan(const char* first, const char* p,
+                                 const char* last, bool negative,
+                                 double& value) noexcept -> const char* {
+  auto matches = [=](const char* s, const char* lower, int n) {
+    if (last - s < n) return false;
+    for (int i = 0; i < n; ++i) {
+      if ((s[i] | 0x20) != lower[i]) return false;
+    }
+    return true;
+  };
+  bool nan = matches(p, "nan", 3);
+  if (!nan && !matches(p, "inf", 3)) return first;
+  store_bits(inf_bits | (nan ? float_traits<double>::implicit_bit >> 1 : 0),
+             negative, value);
+  p += 3;
+  if (!nan) return matches(p, "inity", 5) ? p + 5 : p;
+  if (p == last || *p != '(') return p;
+  for (const char* s = p + 1; s != last; ++s) {
+    if (*s == ')') return s + 1;
+    if (!is_digit(*s) && unsigned((*s | 0x20) - 'a') >= 26 && *s != '_') break;
+  }
+  return p;
+}
+
+// Parses an exponent at p, if any, adding it to exp. Returns past it, or p if
+// there's none.
+inline auto parse_exponent(const char* p, const char* last,
+                           int64_t& exp) noexcept -> const char* {
+  if (p == last || (*p | 0x20) != 'e') return p;
+  const char* s = p + 1;
+  bool negative = s != last && *s == '-';
+  if (s != last && (*s == '-' || *s == '+')) ++s;
+  if (s == last || !is_digit(*s)) return p;
+  int64_t value = 0;
+  do {
+    // Larger exponents saturate: any significand overflows or underflows.
+    if (value < 0x10000000) value = value * 10 + (*s - '0');
+    ++s;
+  } while (s != last && is_digit(*s));
+  exp += negative ? -value : value;
+  return s;
+}
+
 }  // namespace
 
 namespace zmij {
@@ -1902,4 +2139,71 @@ template auto write_hex(char* out, size_t n, long double value, int precision,
 #endif
 
 }  // namespace detail
+
+auto read(const char* first, const char* last, double& value) noexcept
+    -> const char* {
+  bool negative = first != last && *first == '-';
+  const char* p = first + negative;
+  digit_range integer = {p, p};
+  while (p != last && is_digit(*p)) ++p;
+  integer.last = p;
+  digit_range fraction = {p, p};
+  if (p != last && *p == '.') {
+    fraction.first = ++p;
+    while (p != last && is_digit(*p)) ++p;
+    fraction.last = p;
+  }
+  if (integer.first == integer.last && fraction.first == fraction.last)
+    return parse_inf_nan(first, integer.first, last, negative, value);
+  int64_t last_exp = fraction.first - fraction.last;
+  p = parse_exponent(p, last, last_exp);
+
+  // Take the first 19 significant digits; the rest only scale and round.
+  uint64_t dec_sig = 0;
+  int num_digits = 0;
+  int64_t num_dropped = 0;
+  bool truncated = false;
+  digit_range ranges[] = {integer, fraction};
+  for (digit_range range : ranges) {
+    const char* s = range.first;
+    if (num_digits == 0) {
+      while (s != range.last && *s == '0') ++s;
+    }
+    for (; s != range.last && num_digits < 19; ++s, ++num_digits)
+      dec_sig = dec_sig * 10 + uint64_t(*s - '0');
+    num_dropped += range.last - s;
+    for (; s != range.last && !truncated; ++s) truncated = *s != '0';
+  }
+
+  if (dec_sig == 0) {
+    store_bits(0, negative, value);
+    return p;
+  }
+  int64_t dec_exp = last_exp + num_dropped;
+  uint64_t bits = 0;
+  if (!truncated || dec_exp < min_dec_exp || dec_exp > max_dec_exp) {
+    if ZMIJ_UNLIKELY (dec_exp < min_dec_exp) {
+      bits = 0;
+    } else if ZMIJ_UNLIKELY (dec_exp > max_dec_exp) {
+      bits = inf_bits;
+    } else {
+      bits = to_binary(dec_sig, dec_exp);
+      if ZMIJ_UNLIKELY ((bits & needs_exact) != 0)
+        bits = round_exact(integer, fraction, last_exp, bits & ~needs_exact);
+    }
+  } else {
+    // The value is strictly between dec_sig and dec_sig + 1 times 10**dec_exp.
+    bits = to_binary(dec_sig, dec_exp);
+    if (bits != to_binary(dec_sig + 1, dec_exp) || (bits & needs_exact) != 0) {
+      bits &= ~needs_exact;
+      if (bits < inf_bits)
+        bits = round_exact(integer, fraction, last_exp, bits);
+    }
+  }
+  // to_binary rounds up to infinity at most.
+  assert(bits <= inf_bits);
+  store_bits(bits, negative, value);
+  return p;
+}
+
 }  // namespace zmij
