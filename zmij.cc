@@ -1406,54 +1406,45 @@ constexpr int min_dec_exp = -342, max_dec_exp = 308;
 constexpr uint64_t inf_bits = uint64_t(float_traits<double>::exp_mask)
                               << float_traits<double>::num_sig_bits;
 
-// Set in a to_binary result whose low bits are the lower of the two
-// candidates that only the exact comparison can pick from.
+// Set in a to_binary result for a truncated significand if the dropped digits
+// may round it up to the next double.
 constexpr uint64_t needs_exact = uint64_t(1) << 63;
 
-// Handles the cases to_binary punts on: a product too close to a midpoint for
-// one multiply, a possible tie and a subnormal result.
+// Handles the cases to_binary punts on: a product within a unit of a midpoint
+// and a subnormal or infinite result.
 ZMIJ_NOINLINE auto to_binary_slow(uint64_t norm_sig, int64_t dec_exp,
                                   int lz) noexcept -> uint64_t {
   using traits = float_traits<double>;
   uint128 pow10 = get_pow10(int(dec_exp));
-  // hi:lo:low is norm_sig * pow10 exactly, at most norm_sig below the true
-  // norm_sig * 10**dec_exp.
+  // hi:lo is floor(norm_sig * pow10 / 2**64), less than two units below the
+  // true value. test/read-cert.py shows that it's on a midpoint or one below
+  // only if the true value is exactly the midpoint.
   uint128 top = umul192_hi128(pow10.hi, pow10.lo, norm_sig);
-  uint64_t hi = top.hi, lo = top.lo, low = norm_sig * pow10.lo;
-  // The table holds 10**dec_exp exactly for dec_exp in [0, 55].
-  bool exact = dec_exp >= 0 && dec_exp <= 55;
+  uint64_t hi = top.hi, lo = top.lo;
   int upper = int(hi >> 63);
   int shift = upper + 61 - traits::num_sig_bits;
   int64_t exp = log2_pow10(dec_exp) + upper - lz + 63 + traits::exp_bias;
   if (exp >= traits::exp_mask) return inf_bits;
   if (exp <= 0) {  // A subnormal rounds at a higher bit.
-    if (1 - exp >= 64 - shift) {
-      // Only a midpoint at 2**64 (the round bit just above hi) is in reach.
-      bool ambiguous = 1 - exp == 64 - shift && hi == ~uint64_t(0) &&
-                       lo == ~uint64_t(0) && !exact;
-      return ambiguous ? needs_exact : 0;
-    }
+    // At most half the smallest subnormal, which ties to zero.
+    if (1 - exp >= 64 - shift) return 0;
     shift += int(1 - exp);
     exp = 1;
   }
   uint64_t sig = hi >> shift;  // The significand and the round bit.
   uint64_t below = hi & ((uint64_t(1) << shift) - 1);
   uint64_t lower = (uint64_t(exp - 1) << traits::num_sig_bits) + (sig >> 1);
-  if ((sig & 1) == 0) {
-    // The true value, below hi:lo:low + 2**64, reaches the midpoint only if
-    // every bit between them is set.
-    bool ambiguous =
-        below == (uint64_t(1) << shift) - 1 && lo == ~uint64_t(0) && !exact;
-    return ambiguous ? needs_exact | lower : lower;
-  }
-  bool tie = below == 0 && lo == 0 && low == 0 && exact;
-  return lower + uint64_t(!tie || ((sig >> 1) & 1) != 0);
+  bool tie = (sig & 1) == 0
+                 ? below == (uint64_t(1) << shift) - 1 && lo == ~uint64_t(0)
+                 : below == 0 && lo == 0;
+  return lower + (tie ? lower & 1 : sig & 1);
 }
 
 // Converts nonzero dec_sig * 10**dec_exp (dec_exp in range) to bits with one
-// multiply (Eisel-Lemire); >= inf_bits on overflow, or see needs_exact.
-ZMIJ_INLINE auto to_binary(uint64_t dec_sig, int64_t dec_exp) noexcept
-    -> uint64_t {
+// multiply (Eisel-Lemire); >= inf_bits on overflow. If `truncated`, dec_sig
+// has 19 digits and nonzero digits after them were dropped; see needs_exact.
+ZMIJ_INLINE auto to_binary(uint64_t dec_sig, int64_t dec_exp,
+                           bool truncated) noexcept -> uint64_t {
   using traits = float_traits<double>;
   int lz = clz(dec_sig);
   uint64_t norm_sig = dec_sig << lz;
@@ -1461,14 +1452,22 @@ ZMIJ_INLINE auto to_binary(uint64_t dec_sig, int64_t dec_exp) noexcept
   int upper = int(hi >> 63);
   int shift = upper + 61 - traits::num_sig_bits;  // Bits below the round bit.
   int64_t exp = log2_pow10(dec_exp) + upper - lz + 63 + traits::exp_bias;
-  // The true value is less than 2**64 above hi:lo, so only all ones below the
-  // round bit can cross a midpoint, and all zeros with it set may be a tie.
+  // The true value is less than 2 units above hi, or 18 if truncated: lz <= 4
+  // then, and the dropped digits add less than 2**lz. So only hi on a midpoint
+  // (the round bit set and zeros below it) or this close below is ambiguous.
+  uint64_t max_below = truncated ? 17 : 1;
   uint64_t round_bits = hi & ((uint64_t(2) << shift) - 1);
-  uint64_t below_half = (uint64_t(1) << shift) - 1;
+  uint64_t half = uint64_t(1) << shift;
   // A subnormal or infinite result fails the exponent check.
-  if ZMIJ_UNLIKELY (round_bits - below_half <= 1 ||
-                    uint64_t(exp - 1) >= uint64_t(traits::exp_mask - 1))
-    return to_binary_slow(norm_sig, dec_exp, lz);
+  if ZMIJ_UNLIKELY (round_bits - (half - max_below) <= max_below ||
+                    uint64_t(exp - 1) >= uint64_t(traits::exp_mask - 1)) {
+    uint64_t bits = to_binary_slow(norm_sig, dec_exp, lz);
+    if (!truncated || bits == inf_bits) return bits;
+    // The value rounds like dec_sig unless dec_sig + 1 rounds differently.
+    int next_lz = clz(dec_sig + 1);
+    uint64_t next = to_binary_slow((dec_sig + 1) << next_lz, dec_exp, next_lz);
+    return next != bits ? bits | needs_exact : bits;
+  }
   return (uint64_t(exp - 1) << traits::num_sig_bits) +
          (((hi >> shift) + 1) >> 1);
 }
@@ -1556,6 +1555,31 @@ ZMIJ_INLINE void store_bits(uint64_t bits, bool negative,
 }
 
 inline auto is_digit(char c) noexcept -> bool { return unsigned(c - '0') < 10; }
+
+// Appends the digits at p to dec_sig, which wraps around past 19 digits.
+// Returns a pointer past them.
+inline auto scan_digits(const char* p, const char* last,
+                        uint64_t& dec_sig) noexcept -> const char* {
+  while (last - p >= 8) {
+    uint64_t chars = 0;
+    memcpy(&chars, p, 8);
+    if (is_big_endian) chars = byteswap(chars);
+    // A byte below '0' borrows and one above '9' carries into its top bit.
+    uint64_t digits = chars - 0x3030303030303030;
+    if (((digits | (chars + 0x4646464646464646)) & 0x8080808080808080) != 0)
+      break;
+    // Combine adjacent digits into pairs, then the pairs into one number.
+    uint64_t pairs = digits * 10 + (digits >> 8);
+    constexpr uint64_t mask = 0x000000ff000000ff;
+    uint64_t a = (pairs & mask) * ((uint64_t(1000000) << 32) + 100);
+    uint64_t b = ((pairs >> 16) & mask) * ((uint64_t(10000) << 32) + 1);
+    dec_sig = dec_sig * 100000000 + ((a + b) >> 32);
+    p += 8;
+  }
+  for (; p != last && is_digit(*p); ++p)
+    dec_sig = dec_sig * 10 + uint64_t(*p - '0');
+  return p;
+}
 
 // Parses "inf", "infinity", "nan" or "nan(chars)", ignoring case, at p.
 // Returns past it, or `first` if there's none.
@@ -2144,61 +2168,53 @@ auto read(const char* first, const char* last, double& value) noexcept
     -> const char* {
   bool negative = first != last && *first == '-';
   const char* p = first + negative;
-  digit_range integer = {p, p};
-  while (p != last && is_digit(*p)) ++p;
-  integer.last = p;
+  uint64_t dec_sig = 0;
+  digit_range integer = {p, scan_digits(p, last, dec_sig)};
+  p = integer.last;
   digit_range fraction = {p, p};
   if (p != last && *p == '.') {
     fraction.first = ++p;
-    while (p != last && is_digit(*p)) ++p;
-    fraction.last = p;
+    p = fraction.last = scan_digits(p, last, dec_sig);
   }
-  if (integer.first == integer.last && fraction.first == fraction.last)
+  int64_t num_digits =
+      (integer.last - integer.first) + (fraction.last - fraction.first);
+  if (num_digits == 0)
     return parse_inf_nan(first, integer.first, last, negative, value);
   int64_t last_exp = fraction.first - fraction.last;
   p = parse_exponent(p, last, last_exp);
 
-  // Take the first 19 significant digits; the rest only scale and round.
-  uint64_t dec_sig = 0;
-  int num_digits = 0;
-  int64_t num_dropped = 0;
+  int64_t dec_exp = last_exp;
   bool truncated = false;
-  digit_range ranges[] = {integer, fraction};
-  for (digit_range range : ranges) {
-    const char* s = range.first;
-    if (num_digits == 0) {
-      while (s != range.last && *s == '0') ++s;
+  if ZMIJ_UNLIKELY (num_digits > 19) {
+    // Take the first 19 significant digits; the rest only scale and round.
+    dec_sig = 0;
+    int num_taken = 0;
+    digit_range ranges[] = {integer, fraction};
+    for (digit_range range : ranges) {
+      const char* s = range.first;
+      if (num_taken == 0) {
+        while (s != range.last && *s == '0') ++s;
+      }
+      for (; s != range.last && num_taken < 19; ++s, ++num_taken)
+        dec_sig = dec_sig * 10 + uint64_t(*s - '0');
+      dec_exp += range.last - s;
+      for (; s != range.last && !truncated; ++s) truncated = *s != '0';
     }
-    for (; s != range.last && num_digits < 19; ++s, ++num_digits)
-      dec_sig = dec_sig * 10 + uint64_t(*s - '0');
-    num_dropped += range.last - s;
-    for (; s != range.last && !truncated; ++s) truncated = *s != '0';
   }
 
   if (dec_sig == 0) {
     store_bits(0, negative, value);
     return p;
   }
-  int64_t dec_exp = last_exp + num_dropped;
   uint64_t bits = 0;
-  if (!truncated || dec_exp < min_dec_exp || dec_exp > max_dec_exp) {
-    if ZMIJ_UNLIKELY (dec_exp < min_dec_exp) {
-      bits = 0;
-    } else if ZMIJ_UNLIKELY (dec_exp > max_dec_exp) {
-      bits = inf_bits;
-    } else {
-      bits = to_binary(dec_sig, dec_exp);
-      if ZMIJ_UNLIKELY ((bits & needs_exact) != 0)
-        bits = round_exact(integer, fraction, last_exp, bits & ~needs_exact);
-    }
+  if ZMIJ_UNLIKELY (dec_exp < min_dec_exp) {
+    bits = 0;
+  } else if ZMIJ_UNLIKELY (dec_exp > max_dec_exp) {
+    bits = inf_bits;
   } else {
-    // The value is strictly between dec_sig and dec_sig + 1 times 10**dec_exp.
-    bits = to_binary(dec_sig, dec_exp);
-    if (bits != to_binary(dec_sig + 1, dec_exp) || (bits & needs_exact) != 0) {
-      bits &= ~needs_exact;
-      if (bits < inf_bits)
-        bits = round_exact(integer, fraction, last_exp, bits);
-    }
+    bits = to_binary(dec_sig, dec_exp, truncated);
+    if ZMIJ_UNLIKELY ((bits & needs_exact) != 0)
+      bits = round_exact(integer, fraction, last_exp, bits & ~needs_exact);
   }
   // to_binary rounds up to infinity at most.
   assert(bits <= inf_bits);
