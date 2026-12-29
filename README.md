@@ -3,25 +3,37 @@
 [![CI](https://github.com/vitaut/zmij/actions/workflows/ci.yml/badge.svg)](
 https://github.com/vitaut/zmij/actions/workflows/ci.yml)
 
-A fast floating-point-to-string conversion library for C and C++
+Fast floating-point parsing and formatting for C and C++
 
 ## Features
 
-* Round trip guarantee
-* Shortest decimal representation similar to Python's default output
-* Correct rounding
-* Formally verified in Lean
+### Formatting
+
+* Shortest correctly rounded decimal representation that round-trips to the
+  original value, with output similar to Python's
 * Scientific, fixed, and general formatting with a given precision (like
   `printf`'s `%e`/`%f`/`%g`)
-* Locale-independent output
+* Hexadecimal floating-point formatting (like `printf`'s `%a`)
 * `float`, `double`, and `long double` support (IEEE 754 binary32/64/128 and
   x87 80-bit extended)
-* High [performance](#performance)
-* Small binary size
-* Fast [compile time](#compile-time)
+* Integer formatting, including 128-bit integers where supported
 * Optional [`std::to_chars`][to-chars]-style API, several times faster than
   common standard library implementations
 * Safer API than classic `dtoa`
+
+### Parsing
+
+* Correctly rounded decimal conversion in any floating-point rounding mode
+* Optional decimal point and exponent
+* Case-insensitive recognition of `inf`, `infinity`, and `nan`
+
+### General
+
+* Locale-independent conversions
+* High [performance](#performance)
+* [Formal verification in Lean](#correctness)
+* Small binary size
+* Fast [compile time](#compile-time)
 * Negative zero dependencies
 * Small, clean codebase consisting of one
   [source file](https://github.com/vitaut/zmij/blob/main/zmij.cc) and a
@@ -32,28 +44,62 @@ A fast floating-point-to-string conversion library for C and C++
 
 ```c++
 #include "zmij.h"
-#include <stdio.h>
 
 int main() {
-  char buf[zmij::double_buffer_size + 1];
-  auto end = zmij::write(buf, sizeof(buf), 5.0507837461e-27);
-  *end = '\0';
-  puts(buf);
+  char buf[zmij::double_buffer_size];
+  auto end = zmij::write(buf, sizeof(buf), 3.14159);  // "3.14159"
+
+  double value;
+  auto next = zmij::read(buf, end, value);
+  return next == end && value == 3.14159 ? 0 : 1;
 }
 ```
 
-For a [`std::to_chars`][to-chars]-style API, include `zmij-to-chars.h`, which
-provides `zmij::to_chars` returning a `{ptr, ec}` result (usable in C++14):
+`write` returns a pointer past the output and doesn't append a null terminator.
+`read` returns a pointer past the number or the start of the input on failure.
+
+To specify the number of digits after the decimal point, use `write_fixed`.
 
 ```c++
-#include "zmij-to-chars.h"
-
-char buf[zmij::double_buffer_size];
-auto result = zmij::to_chars(buf, buf + sizeof(buf), 5.0507837461e-27);
-// result.ec == std::errc() on success; result.ptr points past the output.
+end = zmij::write_fixed(buf, sizeof(buf), 3.14159, 2);  // "3.14"
 ```
 
+In C, use `zmij_write`.
+
+```c
+#include "zmij-c.h"
+
+char buf[zmij_double_buffer_size];
+char* end = zmij_write(buf, sizeof(buf), 3.14159);
+```
+
+For a [`std::to_chars`][to-chars]-style API in C++14 or later, include
+`zmij-to-chars.h`.
+
+```c++
+auto result = zmij::to_chars(buf, buf + sizeof(buf), 3.14159);
+```
+
+## Building
+
+With Żmij in a subdirectory named `zmij`, link your CMake target to
+`zmij::zmij` for the C++ API.
+
+```cmake
+set(ZMIJ_TEST OFF)
+set(ZMIJ_EXAMPLE OFF)
+add_subdirectory(zmij)
+target_link_libraries(myapp PRIVATE zmij::zmij)
+```
+
+For the C API, compile [zmij.c](zmij.c) with your project and include
+[zmij-c.h](zmij-c.h).
+
 ## Performance
+
+### Formatting
+
+These benchmarks measure the time to format a `double` as a string.
 
 On an Apple M5 Max running macOS, compiled with Clang 21.0, Żmij is more than
 7x faster than [Ryū](https://github.com/ulfjack/ryu), used by multiple C++
@@ -72,10 +118,15 @@ faster than `sprintf` on
 `ostringstream` and `sprintf` are left out of the charts to keep the faster
 methods readable.
 
+<details>
+<summary>Conversion time by digit count on Apple M5 Max</summary>
+
 <a href="https://fmtlib.github.io/dtoa-benchmark/results/apple-m5-max_macos_clang21.0_ab145b9.html">
   <img width="820" height="650" alt="Time vs. digit count on Apple M5 Max"
        src="test/charts/apple-m5-max-by-digits.svg" />
 </a>
+
+</details>
 
 On an AMD EPYC 7C13 (Milan) running Linux, compiled with GCC 13.3, Żmij is
 ~3.8x faster than Ryū, ~7x faster than double-conversion and ~34x faster than
@@ -91,10 +142,31 @@ On an AMD EPYC 7C13 (Milan) running Linux, compiled with GCC 13.3, Żmij is
 `ostringstream` and `sprintf` are left out of the charts to keep the faster
 methods readable.
 
+<details>
+<summary>Conversion time by digit count on AMD EPYC 7C13</summary>
+
 <a href="https://fmtlib.github.io/dtoa-benchmark/results/epyc-7c13_linux_gcc13.3_ee50fc8.html">
   <img width="820" height="650" alt="Time vs. digit count on AMD EPYC 7C13"
        src="test/charts/epyc-7c13-by-digits.svg" />
 </a>
+
+</details>
+
+<!-- ### Parsing
+
+     Add parsing results against fast_float, std::from_chars and strtod
+     with the input data, hardware, compiler and benchmark link. -->
+
+## Correctness
+
+The nearest `double` to 0.1 is slightly larger than 0.1.
+Żmij writes it as `0.1` because those three characters are enough to recover
+the original value. When several shortest decimals round-trip, Żmij chooses
+the closest one, breaking ties by rounding to even.
+
+The [Lean proof](test/Core.lean) establishes when the decimal selection rule
+produces a shortest, correctly rounded result. [Zmij.lean](test/Zmij.lean)
+shows how the regular binary64 formatting path implements that rule.
 
 ## Compile time
 
