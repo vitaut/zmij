@@ -3164,7 +3164,7 @@ static_assert(!ZMIJ_USE_FMA || ZMIJ_USE_SSE4_1, "FMA requires SSE4.1");
 // The u64 kernel in write_unsigned64: the 20-digit grid as five 4-digit groups,
 // two group chains running side by side in the two 64-bit lanes of an XMM
 // register. Other configurations, NEON included, keep the 16 + 4 peel.
-#define ZMIJ_USE_U64_LANE_CHAIN (ZMIJ_USE_SSE4_1 && ZMIJ_USE_INT128)
+#define ZMIJ_USE_U64_LANE_CHAIN (ZMIJ_USE_SSE && ZMIJ_USE_INT128)
 
 // Reads a data member that NEON loads from memory, since materializing a
 // 64-bit immediate there takes mov + 3 movk; elsewhere it is the immediate
@@ -3236,11 +3236,19 @@ typedef struct {
   // ceil(2^90 / 1e8), a memory operand for both splits: x * it has x / 1e8
   // above bit 90 and (x mod 1e8) / 1e8 below, exact to x * 0.0076 / 2^90.
   uint64_t mul90;
+#  if ZMIJ_USE_SSE4_1
   // Window shuffles by digit count. to_ascii_4x4 leaves the vector as
   // [G2 G4 G3 G5] with each group's digits reversed within its dword; entry
   // c lays digits 5..20 out in print order dropping the first 16 - c bytes
   // (none for c >= 16), zeros after.
   ZMIJ_ALIGNAS(16) uint8_t window[21][16];
+#  else
+  // Lane 0, digits 5..12, holds the leading digit (below 1e8 the kernel puts
+  // digits 13..20 there too) and is shifted to drop its leading zeros; lane 1
+  // is stored apart. Indexed by digit count.
+  uint64_t lead_shift[21];
+  uint8_t lane1_off[21];
+#  endif
   // By digit count: the body's offset, the head digits max(c - 16, 0).
   uint8_t body_off[21];
 } u64_lane_tables;
@@ -3592,6 +3600,7 @@ static const int_data int_static_data = {
     {
         ZMIJ_SPLAT64(10000),
         12379400392853802749ull,
+#  if ZMIJ_USE_SSE4_1
         {
             {0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
              0x80, 0x80, 0x80, 0x80, 0x80},
@@ -3627,6 +3636,11 @@ static const int_data int_static_data = {
             {3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12},
             {3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4, 15, 14, 13, 12},
         },
+#  else
+        {64, 56, 48, 40, 32, 24, 16, 8, 0, 56, 48,
+         40, 32, 24, 16, 8,  0,  0,  0, 0, 0},
+        {8, 8, 8, 8, 8, 8, 8, 8, 8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+#  endif
         {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4},
     },
     // .head4 =
@@ -4292,12 +4306,22 @@ static ZMIJ_INLINE char* write_unsigned64(char* out, uint64_t value) {
   // under 2. Two pmuludq by 10^4 then expose a group per lane per step
   // in the high dword, the low dword being the next fraction already in
   // place. The count is consumed only at the end, by the window shuffle
-  // and the store offset, so the first product starts from v at once.
+  // (the lane shift on plain SSE2) and the store offsets, so the first
+  // product starts from v at once.
   uint64_t c = count_digits(v, d);
   uint128_t p1 = (uint128_t)v * d->u64_lane.mul90;
   uint64_t q = (uint64_t)(p1 >> 90);        // v / 1e8, < 1.85e11
   uint32_t f_b = (uint32_t)(p1 >> 58) + 1;  // digits 13..20
-  uint128_t p2 = (uint128_t)q * d->u64_lane.mul90;
+  uint64_t hi = q;
+#  if !ZMIJ_USE_SSE4_1
+  // Plain SSE2 left-aligns by shifting lane 0, so lane 0 has to hold the
+  // leading digit of the low 16: below 1e8, where q is zero, the second
+  // product is v's once more and lane 0 gets digits 13..20 too. The asm
+  // keeps GCC from branching around that product.
+  hi = q != 0 ? q : v;
+  ZMIJ_ASM(("" : "+r"(hi)));
+#  endif
+  uint128_t p2 = (uint128_t)hi * d->u64_lane.mul90;
   uint64_t g1 = (uint64_t)(p2 >> 90);       // digits 1..4, <= 1844
   uint32_t f_a = (uint32_t)(p2 >> 58) + 1;  // digits 5..12
 
@@ -4307,6 +4331,7 @@ static ZMIJ_INLINE char* write_unsigned64(char* out, uint64_t value) {
   __m128i s2 = _mm_mul_epu32(s1, k1e4);  // G3 | G5
   __m128i g = _mm_castps_si128(_mm_shuffle_ps(
       _mm_castsi128_ps(s1), _mm_castsi128_ps(s2), _MM_SHUFFLE(3, 1, 3, 1)));
+#  if ZMIJ_USE_SSE4_1
   __m128i ascii = to_ascii_4x4(g, d);  // [G2 G4 G3 G5], reversed within
   // The head is G1's four digits, left-aligned at out; the window
   // shuffle puts digits 5..20 in print order, left-aligned for c <= 16,
@@ -4316,6 +4341,22 @@ static ZMIJ_INLINE char* write_unsigned64(char* out, uint64_t value) {
   head4_write(&d->head4, out, g1, c, &d->frac100);
   _mm_storeu_si128((__m128i*)(out + d->u64_lane.body_off[c]),
                    _mm_shuffle_epi8(ascii, window));
+#  else
+  // [G2 G3 G4 G5]; lane 0, shifted by count to drop its leading zeros, goes
+  // to the body offset, and lane 1 as it is right behind lane 0's digits -
+  // past the end for c <= 8, where lane 0 already holds them all.
+  __m128i bcd =
+      int_to_bcd_4x4(_mm_shuffle_epi32(g, _MM_SHUFFLE(3, 1, 2, 0)), d);
+  __m128i ascii =
+      _mm_or_si128(bcd, _mm_load_si128((const __m128i*)&d->zeros));
+  __m128i lead = _mm_srl_epi64(
+      ascii, _mm_loadl_epi64((const __m128i*)&d->u64_lane.lead_shift[c]));
+  head4_write(&d->head4, out, g1, c, &d->frac100);
+  _mm_storel_epi64((__m128i*)(out + d->u64_lane.body_off[c]), lead);
+  __m128 lane1 = _mm_castsi128_ps(ascii);
+  ZMIJ_ASM(("" : "+x"(lane1)));  // movhps, or Clang shuffles lane 1 down.
+  _mm_storeh_pi((__m64*)(out + d->u64_lane.lane1_off[c]), lane1);
+#  endif
   return out + c;
 #elif ZMIJ_USE_SSE || ZMIJ_USE_NEON
   // We peel off the last four digits and always write them at the end,
