@@ -258,30 +258,27 @@ class pretty_reporter : public benchmark::ConsoleReporter {
   }
 };
 
+// Registers <workload>[/<variant>]/<method> benchmarks grouped by workload.
 template <typename T> static void register_all(bool per_digit) {
   auto& v = methods<T>;
   std::sort(v.begin(), v.end(), [](const method<T>& a, const method<T>& b) {
     return a.name < b.name;
   });
-  constexpr int max_digits = std::numeric_limits<T>::max_digits10;
-  for (const auto& m : v) {
-    if (per_digit) {
-      for (int d = 1; d <= max_digits; ++d) {
-        auto name = m.name + "/d" + std::to_string(d);
-        benchmark::RegisterBenchmark(name.c_str(), run_to_chars<T>, m.to_chars,
-                                     d);
-      }
+  auto add = [&](const std::string& workload, auto run, auto... args) {
+    for (const auto& m : v) {
+      auto name = workload + "/" + m.name;
+      benchmark::RegisterBenchmark(name.c_str(), run, m.to_chars, args...);
     }
-    benchmark::RegisterBenchmark(m.name.c_str(), run_to_chars_mixed<T>,
-                                 m.to_chars);
-    if constexpr (std::is_same_v<T, double>) {
-      auto canada_name = m.name + "/canada";
-      benchmark::RegisterBenchmark(canada_name.c_str(), run_to_chars_canada,
-                                   m.to_chars);
-      auto fr_name = m.name + "/fixed_range";
-      benchmark::RegisterBenchmark(fr_name.c_str(), run_to_chars_fixed_range,
-                                   m.to_chars);
-    }
+  };
+  if (per_digit) {
+    constexpr int max_digits = std::numeric_limits<T>::max_digits10;
+    for (int d = 1; d <= max_digits; ++d)
+      add("digits/" + std::to_string(d), run_to_chars<T>, d);
+  }
+  add("mixed", run_to_chars_mixed<T>);
+  if constexpr (std::is_same_v<T, double>) {
+    add("canada", run_to_chars_canada);
+    add("fixed_range", run_to_chars_fixed_range);
   }
 }
 

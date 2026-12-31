@@ -27,7 +27,7 @@ REPO = Path(__file__).resolve().parent.parent
 TRIALS = 8        # per variant; total runs = 2*TRIALS in ABBA order
 REPS = 5          # --benchmark_repetitions per run
 MIN_TIME = 0.5    # --benchmark_min_time seconds per repetition
-FILTER = ""       # regex like "^zmij$" to narrow benchmarks; "" = all
+FILTER = ""       # regex like "^mixed/zmij$" to narrow benchmarks; "" = all
 
 
 def nosleep_prefix():

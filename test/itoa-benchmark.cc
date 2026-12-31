@@ -2,15 +2,15 @@
 // comparing zmij against fmt::format_int.
 //
 // Three workloads:
-//  - json_u8/i8_*: serialize an array of byte-valued numbers ([0, 255] as
+//  - json/{u8,i8}_as_*: serialize an array of byte-valued numbers ([0, 255] as
 //    u32/u64, [-128, 127] as i32/i64) as a JSON array "[ 123, 124, 0, -14 ]".
-//  - json_twitter_mk2_*: the same JSON-array serialization for a u64 stream
+//  - json_twitter/mk2/*: the same JSON-array serialization for a u64 stream
 //    whose digit-count sequence comes from a second-order Markov chain
 //    fitted on the integers of simdjson's twitter.json (see
 //    twitter_digit_counts).
 //    The zmij32 variant dispatches to the u32 writer for values that fit,
 //    a user-side wrapper over the public API.
-//  - log_uniform_*: plain conversion of values log-uniformly distributed
+//  - log_uniform/*: plain conversion of values log-uniformly distributed
 //    over the full range of the type (the same number of samples per digit
 //    count) for u32/i32, u64/i64 and u128/i128.
 //
@@ -332,59 +332,59 @@ void benchmark_log_uniform(benchmark::State& state) {
 }
 
 BENCHMARK_TEMPLATE(benchmark_json_twitter, 0, zmij_writer32)
-    ->Name("json_twitter_iid_u64_zmij32");
+    ->Name("json_twitter/iid/u64/zmij32");
 BENCHMARK_TEMPLATE(benchmark_json_twitter, 1, zmij_writer32)
-    ->Name("json_twitter_mk1_u64_zmij32");
+    ->Name("json_twitter/mk1/u64/zmij32");
 BENCHMARK_TEMPLATE(benchmark_json_twitter, 2, zmij_writer)
-    ->Name("json_twitter_mk2_u64_zmij");
+    ->Name("json_twitter/mk2/u64/zmij");
 BENCHMARK_TEMPLATE(benchmark_json_twitter, 2, zmij_writer32)
-    ->Name("json_twitter_mk2_u64_zmij32");
+    ->Name("json_twitter/mk2/u64/zmij32");
 BENCHMARK_TEMPLATE(benchmark_json_twitter, 2, fmt_writer)
-    ->Name("json_twitter_mk2_u64_fmt");
+    ->Name("json_twitter/mk2/u64/fmt");
 
 BENCHMARK_TEMPLATE(benchmark_json_u8, uint32_t, zmij_writer)
-    ->Name("json_u8_as_u32_zmij");
+    ->Name("json/u8_as_u32/zmij");
 BENCHMARK_TEMPLATE(benchmark_json_u8, uint32_t, fmt_writer)
-    ->Name("json_u8_as_u32_fmt");
+    ->Name("json/u8_as_u32/fmt");
 BENCHMARK_TEMPLATE(benchmark_json_i8, int32_t, zmij_writer)
-    ->Name("json_i8_as_i32_zmij");
+    ->Name("json/i8_as_i32/zmij");
 BENCHMARK_TEMPLATE(benchmark_json_i8, int32_t, fmt_writer)
-    ->Name("json_i8_as_i32_fmt");
+    ->Name("json/i8_as_i32/fmt");
 BENCHMARK_TEMPLATE(benchmark_json_u8, uint64_t, zmij_writer)
-    ->Name("json_u8_as_u64_zmij");
+    ->Name("json/u8_as_u64/zmij");
 BENCHMARK_TEMPLATE(benchmark_json_u8, uint64_t, fmt_writer)
-    ->Name("json_u8_as_u64_fmt");
+    ->Name("json/u8_as_u64/fmt");
 BENCHMARK_TEMPLATE(benchmark_json_i8, int64_t, zmij_writer)
-    ->Name("json_i8_as_i64_zmij");
+    ->Name("json/i8_as_i64/zmij");
 BENCHMARK_TEMPLATE(benchmark_json_i8, int64_t, fmt_writer)
-    ->Name("json_i8_as_i64_fmt");
+    ->Name("json/i8_as_i64/fmt");
 
 BENCHMARK_TEMPLATE(benchmark_log_uniform, uint32_t, zmij_writer)
-    ->Name("log_uniform_u32_zmij");
+    ->Name("log_uniform/u32/zmij");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, uint32_t, fmt_writer)
-    ->Name("log_uniform_u32_fmt");
+    ->Name("log_uniform/u32/fmt");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, uint64_t, zmij_writer)
-    ->Name("log_uniform_u64_zmij");
+    ->Name("log_uniform/u64/zmij");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, uint64_t, fmt_writer)
-    ->Name("log_uniform_u64_fmt");
+    ->Name("log_uniform/u64/fmt");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, int32_t, zmij_writer)
-    ->Name("log_uniform_i32_zmij");
+    ->Name("log_uniform/i32/zmij");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, int32_t, fmt_writer)
-    ->Name("log_uniform_i32_fmt");
+    ->Name("log_uniform/i32/fmt");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, int64_t, zmij_writer)
-    ->Name("log_uniform_i64_zmij");
+    ->Name("log_uniform/i64/zmij");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, int64_t, fmt_writer)
-    ->Name("log_uniform_i64_fmt");
+    ->Name("log_uniform/i64/fmt");
 
 #if ZMIJ_USE_INT128
 BENCHMARK_TEMPLATE(benchmark_log_uniform, unsigned __int128, zmij_writer)
-    ->Name("log_uniform_u128_zmij");
+    ->Name("log_uniform/u128/zmij");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, unsigned __int128, fmt_writer)
-    ->Name("log_uniform_u128_fmt");
+    ->Name("log_uniform/u128/fmt");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, __int128, zmij_writer)
-    ->Name("log_uniform_i128_zmij");
+    ->Name("log_uniform/i128/zmij");
 BENCHMARK_TEMPLATE(benchmark_log_uniform, __int128, fmt_writer)
-    ->Name("log_uniform_i128_fmt");
+    ->Name("log_uniform/i128/fmt");
 #endif  // ZMIJ_USE_INT128
 
 }  // namespace

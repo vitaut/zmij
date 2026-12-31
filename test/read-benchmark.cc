@@ -233,12 +233,12 @@ void validate(const dataset& d, bool in_buffer) {
   }
 }
 
-// Registers <dataset>_<exact|buffer>_<parser> benchmarks.
+// Registers <dataset>/<exact|buffer>/<parser> benchmarks.
 void register_benchmarks(const dataset& d) {
   for (bool in_buffer : {false, true}) {
     validate(d, in_buffer);
     for (const parser& p : parsers) {
-      std::string name = d.name + (in_buffer ? "_buffer_" : "_exact_") + p.name;
+      std::string name = d.name + (in_buffer ? "/buffer/" : "/exact/") + p.name;
       benchmark::RegisterBenchmark(name.c_str(), p.run, &d, in_buffer);
     }
   }
