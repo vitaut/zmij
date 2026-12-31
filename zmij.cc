@@ -394,18 +394,20 @@ struct exp_string_table {
 // each dec_exp in [min_fixed_dec_exp, max_fixed_dec_exp], and sci_slot holds
 // the exponential layout. Keep it branchless: floats reach the fixed range
 // often enough that predicting the shape costs more than emitting it.
+//
+// Within a row, the number of trailing zero bytes selects the shuffle.
+// A rounded last digit uses the full padded BCD, so its row repeats one entry.
 struct float_shuffle_table {
-  static constexpr bool enable =
-      (ZMIJ_USE_SSE4_1 || ZMIJ_USE_NEON) && exp_string_table::enable;
+  static constexpr bool enable = ZMIJ_OPTIMIZE_SIZE == 0 &&
+                                 (ZMIJ_USE_SSE4_1 || ZMIJ_USE_NEON) &&
+                                 exp_string_table::enable;
   using traits = float_traits<float>;
   static constexpr unsigned char exp_pos = 8;
   static constexpr unsigned char last_digit_pos = 12;
   static constexpr unsigned char point_pos = 13;
   static constexpr unsigned char zero_pos = 14;
   static constexpr int num_bcd_digits = 8;
-  // A rounded last digit makes the shuffle span the whole padded BCD, so those
-  // variants collapse: sig_index is num_bcd_digits rather than num_digits - 1.
-  static constexpr int num_variants = (num_bcd_digits + 1) * 2;
+  static constexpr int num_variants = num_bcd_digits * 4;  // 4 rows per slot
   static constexpr int sci_slot =
       traits::max_fixed_dec_exp - traits::min_fixed_dec_exp + 1;
   static constexpr int num_slots = sci_slot + 1;
@@ -418,14 +420,20 @@ struct float_shuffle_table {
   };
 
   // A `dec_exp` outside the fixed range clamps onto the scientific slot.
-  ZMIJ_CONSTEXPR auto get_entry(int dec_exp, int num_digits,
-                                bool has_last_digit,
-                                bool has_extra_digit) const noexcept -> entry {
+  ZMIJ_CONSTEXPR auto get_row(int dec_exp, bool has_last_digit,
+                              bool has_extra_digit) const noexcept
+      -> const unsigned char* {
     unsigned rel = unsigned(dec_exp - traits::min_fixed_dec_exp);
     unsigned slot = rel < unsigned(sci_slot) ? rel : unsigned(sci_slot);
-    int sig_index = has_last_digit ? num_bcd_digits : num_digits - 1;
-    int idx = int(slot) * num_variants + sig_index * 2 + has_extra_digit;
-    return entry{&data[idx * 16], data[idx * 16 + 15]};
+    unsigned row = (slot * 2 + has_last_digit) * 2 + has_extra_digit;
+    return data + size_t(row) * (num_bcd_digits * 16);
+  }
+
+  // `bcd_ctz` is ctz of the nonzero unshuffled BCD.
+  static ZMIJ_CONSTEXPR auto get_entry(const unsigned char* row,
+                                       unsigned bcd_ctz) noexcept -> entry {
+    const unsigned char* e = row + size_t(bcd_ctz & ~7u) * 2;
+    return entry{e, e[15]};
   }
 
   // Source-register positions of the significand digits, msb first.
@@ -454,9 +462,9 @@ struct float_shuffle_table {
   static ZMIJ_CONSTEXPR auto make() -> float_shuffle_table {
     float_shuffle_table t;
     for (int idx = 0; idx < num_variants && enable; ++idx) {
-      int sig_index = idx >> 1;
-      sig_shuffle s = make_sig_shuffle(
-          sig_index + 1, sig_index == num_bcd_digits, (idx & 1) != 0);
+      int row = idx / num_bcd_digits;
+      sig_shuffle s = make_sig_shuffle(num_bcd_digits - idx % num_bcd_digits,
+                                       (row & 2) != 0, (row & 1) != 0);
       for (int slot = 0; slot < num_slots; ++slot) {
         unsigned char* out = &t.data[(slot * num_variants + idx) * 16];
         // Shuffle high bit: output 0.
@@ -1014,8 +1022,21 @@ ZMIJ_INLINE auto write_float_simd(char* buffer, const dec_digits<32>& dig,
   uint64_t exp_data = d.exp_strings.data[dec_exp + exp_string_table::offset];
   uint64_t tail = exp_data + (uint64_t(last_digit) << 32);
   (void)tail;
-  auto entry = d.float_shuffles.get_entry(dec_exp, dig.num_digits,
-                                          has_last_digit, has_extra_digit);
+#if ZMIJ_USE_SSE4_1
+  unsigned bcd_ctz = unsigned(ctz(uint64_t(_mm_cvtsi128_si64(dig.unshuffled))));
+#elif ZMIJ_USE_NEON
+  unsigned bcd_ctz =
+      unsigned(ctz(vgetq_lane_u64(vreinterpretq_u64_u8(dig.unshuffled), 0)));
+#else
+  // Not reached: the shuffle table is disabled without SSE4.1 or NEON.
+  (void)dig;
+  unsigned bcd_ctz = 0;
+#endif
+  const unsigned char* row =
+      d.float_shuffles.get_row(dec_exp, has_last_digit, has_extra_digit);
+  // Leave only the trailing-zero offset to add before the load.
+  ZMIJ_ASM(("" : "+r"(row)));
+  auto entry = float_shuffle_table::get_entry(row, bcd_ctz);
 #if ZMIJ_USE_SSE4_1
   __m128i ascii =
       _mm_or_si128(dig.unshuffled, _mm_load_si128(m128ptr(&d.zeros)));
