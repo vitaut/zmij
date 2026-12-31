@@ -176,14 +176,14 @@ struct head4_tables {
   }
 };
 struct u64_lane_tables {
-  uint128 mul10k = {10000, 10000};  // 10^4 in each qword lane's low dword
+  uint128 mul10k = {10000, 10000};  // 10^4 in the low 32 bits of each lane
   // ceil(2^90 / 1e8), a memory operand for both splits: x * it has x / 1e8
   // above bit 90 and (x mod 1e8) / 1e8 below, exact to x * 0.0076 / 2^90.
   uint64_t mul90 = 12379400392853802749ull;
   // Window shuffles by digit count. to_ascii_4x4 leaves the vector as
-  // [G2 G4 G3 G5] with each group's digits reversed within its dword; entry
-  // c lays digits 5..20 out in print order dropping the first 16 - c bytes
-  // (none for c >= 16), zeros after.
+  // [G2 G4 G3 G5] with each group's digits reversed within its 32-bit lane.
+  // Entry c lays digits 5..20 out in print order dropping the first 16 - c
+  // bytes (none for c >= 16), zeros after.
   alignas(16) uint8_t window[21][16] = {};
   // By digit count: the body's offset, the head digits max(c - 16, 0).
   uint8_t body_off[21] = {};
@@ -919,7 +919,8 @@ ZMIJ_INLINE auto write_body(char* out, uint64_t value, uint64_t len,
 }
 
 // Without pshufb, scale to put the first four digits above a 32-bit fraction.
-// Each multiply by 10^4 puts the next four digits in the high dword.
+// Each multiply by 10^4 puts the next four digits in the high 32 bits of the
+// product.
 ZMIJ_INLINE auto write_body10(char* out, uint32_t value, uint64_t len,
                               const data& d) noexcept -> char* {
   const __m128i mul10k = _mm_load_si128(m128ptr(&d.mul10k));
@@ -927,7 +928,7 @@ ZMIJ_INLINE auto write_body10(char* out, uint32_t value, uint64_t len,
   __m128i s0 = _mm_set_epi64x(0, int64_t(scaled));  // digits 1..4
   __m128i s1 = _mm_mul_epu32(s0, mul10k);           // digits 5..8
   __m128i s2 = _mm_mul_epu32(s1, mul10k);           // digits 9..12
-  // Gather the high dwords in print order.
+  // Gather the high 32 bits of each low 64-bit lane in print order.
   __m128i g01 = _mm_unpacklo_epi32(s0, s1);
   __m128i g = _mm_castps_si128(_mm_shuffle_ps(
       _mm_castsi128_ps(g01), _mm_castsi128_ps(s2), _MM_SHUFFLE(2, 1, 3, 2)));
@@ -1134,10 +1135,10 @@ ZMIJ_INLINE auto write_unsigned(char* out, UInt value) noexcept -> char* {
   // the fraction below; q's gives G1 above bit 90 and G2 G3 below. The
   // top 32 fraction bits, rounded up, feed one lane each: eight digits
   // from a 32-bit fraction allow 42.9 units of 2^-32 of error and get
-  // under 2. Two pmuludq by 10^4 then expose a group per lane per step
-  // in the high dword, the low dword being the next fraction already in
-  // place. The count is consumed only at the end, by the window shuffle
-  // and the store offset, so the first product starts from v at once.
+  // under 2. Each pmuludq by 10^4 puts one digit group in the high 32
+  // bits of each 64-bit lane and the next fraction in the low 32 bits.
+  // The count is consumed only at the end, by the window shuffle and the
+  // store offset, so the first product starts from v at once.
   uint64_t c = count_digits(v, *d);
   uint128_t p1 = uint128_t(v) * d->u64_lane.mul90;
   uint64_t q = uint64_t(p1 >> 90);        // v / 1e8, < 1.85e11
@@ -1148,7 +1149,7 @@ ZMIJ_INLINE auto write_unsigned(char* out, UInt value) noexcept -> char* {
 
   const __m128i mul10k = _mm_load_si128(m128ptr(&d->u64_lane.mul10k));
   __m128i x = _mm_set_epi64x(int64_t(f_b), int64_t(f_a));  // lane 0 a
-  __m128i s1 = _mm_mul_epu32(x, mul10k);   // G2 | G4 in the high dwords
+  __m128i s1 = _mm_mul_epu32(x, mul10k);   // G2 | G4
   __m128i s2 = _mm_mul_epu32(s1, mul10k);  // G3 | G5
   __m128i g = _mm_castps_si128(_mm_shuffle_ps(
       _mm_castsi128_ps(s1), _mm_castsi128_ps(s2), _MM_SHUFFLE(3, 1, 3, 1)));
