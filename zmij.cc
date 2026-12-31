@@ -942,6 +942,7 @@ ZMIJ_INLINE auto to_digits(uint64_t value, const data& d) noexcept
 template <>
 ZMIJ_INLINE auto to_digits<32>(uint64_t value, const data& d) noexcept
     -> dec_digits<32> {
+  assert(value != 0);
 #if ZMIJ_USE_SSE4_1
   // Inline to_bcd8's SSE4.1 body so we can return the unshuffled xmm too;
   // the exponential-notation path uses it to skip the bswap-via-gpr.
@@ -949,7 +950,7 @@ ZMIJ_INLINE auto to_digits<32>(uint64_t value, const data& d) noexcept
       value + neg10k_u32 * ((value * div10k_sig) >> div10k_exp);
   __m128i bcd_xmm = to_bcd_4x4(_mm_set_epi64x(0, int64_t(abcd_efgh)), d);
   uint64_t unshuffled_bcd = uint64_t(_mm_cvtsi128_si64(bcd_xmm));
-  int len = unshuffled_bcd ? 8 - ctz(unshuffled_bcd) / 8 : 0;
+  int len = 8 - (ctz(unshuffled_bcd) >> 3);
   return {bcd_xmm, byteswap(unshuffled_bcd) + zeros, len};
 #elif ZMIJ_USE_NEON
   // Inline to_bcd8's NEON body so we can return the unshuffled vector too;
@@ -962,7 +963,7 @@ ZMIJ_INLINE auto to_digits<32>(uint64_t value, const data& d) noexcept
   uint8x16_t unshuffled = to_bcd_4x4(input, d);
   uint64_t unshuffled_bcd =
       vget_lane_u64(vreinterpret_u64_u8(vget_low_u8(unshuffled)), 0);
-  int len = unshuffled_bcd ? 8 - ctz(unshuffled_bcd) / 8 : 0;
+  int len = 8 - (ctz(unshuffled_bcd) >> 3);
   return {unshuffled, byteswap(unshuffled_bcd) + zeros, len};
 #else
   (void)d;
@@ -1003,7 +1004,7 @@ ZMIJ_INLINE void write_digits(char* buffer, uint64_t digits,
 
 ZMIJ_INLINE auto write_float_simd(char* buffer, const dec_digits<32>& dig,
                                   int last_digit, bool has_last_digit,
-                                  bool has_extra_digit, int dec_exp,
+                                  bool has_extra_digit, dec_exp_type dec_exp,
                                   const data& d) noexcept -> char* {
   // Inserted whole into lane 1: byte 0 of the entry lands at register byte
   // exp_pos (8), so the exp string fills exp_pos..exp_pos+3, its '.' and '0'
@@ -1014,7 +1015,7 @@ ZMIJ_INLINE auto write_float_simd(char* buffer, const dec_digits<32>& dig,
   uint64_t exp_data = d.exp_strings.data[dec_exp + exp_string_table::offset];
   uint64_t tail = exp_data + (uint64_t(last_digit) << 32);
   (void)tail;
-  auto entry = d.float_shuffles.get_entry(dec_exp, dig.num_digits,
+  auto entry = d.float_shuffles.get_entry(int(dec_exp), dig.num_digits,
                                           has_last_digit, has_extra_digit);
 #if ZMIJ_USE_SSE4_1
   __m128i ascii =
@@ -1035,7 +1036,7 @@ ZMIJ_INLINE auto write_float_simd(char* buffer, const dec_digits<32>& dig,
 }
 
 ZMIJ_INLINE auto write_float_simd(char*, const dec_digits<64>&, int, bool, bool,
-                                  int, const data&) noexcept -> char* {
+                                  dec_exp_type, const data&) noexcept -> char* {
   return nullptr;
 }
 
@@ -1870,7 +1871,7 @@ auto write(char* buffer, Float value) noexcept -> char* {
 
   if (traits::num_bits == 32 && float_shuffle_table::enable) {
     return write_float_simd(buffer, dig, dec.last_digit, has_last_digit,
-                            has_extra_digit, int(dec_exp), *d);
+                            has_extra_digit, dec_exp, *d);
   }
 
   // Write significand/fixed.
