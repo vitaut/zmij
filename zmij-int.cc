@@ -199,18 +199,15 @@ struct u64_lane_tables {
   }
 };
 
-// count_digits tables. The index is the RAW output of the leading-zero
-// instruction, so GCC and Clang emit no fixup on x86-64 and ARM: with LZCNT
-// (or ARM's clz) that is clz(n | 1) itself, while on x64 without it clz
-// lowers to bsr ^ 63, so indexing by clz(n | 1) ^ 63 cancels back into the
-// plain bsr result. For MSB position b the estimate is the digit count of
-// 2^(b+1) - 1 and the correction threshold is 10^(estimate-1) (0 for the
-// one-digit rows, so the correction never fires).
+// The table index is the MSB position on x86-64 without LZCNT and the
+// leading-zero count elsewhere. For MSB position b the estimate is the digit
+// count of 2^(b+1) - 1 and the correction threshold is 10^(estimate-1)
+// (0 for the one-digit rows, so the correction never fires).
 #if defined(__LZCNT__) || (ZMIJ_MSC_VERSION && defined(__AVX2__)) || \
     !ZMIJ_X86_64
-#  define ZMIJ_COUNT_DIGITS_BSR 0  // clz used as-is
+#  define ZMIJ_COUNT_DIGITS_BSR 0
 #else
-#  define ZMIJ_COUNT_DIGITS_BSR 1  // clz evaluated via bsr ^ 63
+#  define ZMIJ_COUNT_DIGITS_BSR 1
 #endif
 
 struct count_digits_tables {
@@ -239,11 +236,9 @@ struct count_digits_tables {
   // Table index for a value.
   static auto index_of(uint64_t n) noexcept -> uint64_t {
 #if ZMIJ_COUNT_DIGITS_BSR
-    // bsr is undefined at zero; the | 1 makes it legal.  The compiler
-    // turns clz into bsr using XOR 63 on the result.  If we undo it with
-    // the same XOR, gcc zero extends.  To avoid that we cancel it with
-    // the equivalent subtraction.
-    return 63 - clz(n | 1);
+    // | 1 gives bsr a nonzero input. Unsigned subtraction lets GCC use
+    // the bsr result directly without a separate extension instruction.
+    return 63u - clz(n | 1);
 #elif ZMIJ_HAS_BUILTIN(__builtin_clzg)
     // The hardware count is defined at zero (lzcnt / ARM clz return 64) and
     // row 64 covers it, so no | 1 is needed.
@@ -614,7 +609,7 @@ ZMIJ_INLINE auto count_digits(uint64_t n, const data& d) noexcept -> uint64_t {
   }
   uint64_t z = count_digits_tables::index_of(n);
   uint64_t e = d.cd_tables.estimate[z];
-  return e - uint64_t(n < d.cd_tables.threshold[ZMIJ_OPTIMIZE_SIZE ? e : z]);
+  return e - (n < d.cd_tables.threshold[ZMIJ_OPTIMIZE_SIZE ? e : z]);
 }
 
 // Number of decimal digits in n, valid only for n < 1e16. Fused single-load
