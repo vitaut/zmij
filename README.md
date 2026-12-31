@@ -47,24 +47,26 @@ Fast floating-point parsing and formatting for C and C++
 
 int main() {
   char buf[zmij::double_buffer_size];
-  auto end = zmij::write(buf, sizeof(buf), 3.14159);  // "3.14159"
+  auto result = zmij::write(buf, sizeof(buf), 3.14159);  // "3.14159"
 
   double value;
-  auto next = zmij::read(buf, end, value);
-  return next == end && value == 3.14159 ? 0 : 1;
+  auto next = zmij::read(buf, result.out, value);
+  return next == result.out && value == 3.14159 ? 0 : 1;
 }
 ```
 
-`write` returns a pointer past the output and doesn't append a null terminator.
-`read` returns a pointer past the number or the start of the input on failure.
+`write` doesn't append a null terminator. In its result, `out` points past the
+output and `size` is the length of the complete representation, so the output is
+truncated if `size` is larger than the buffer. `read` returns a pointer past the
+number or the start of the input on failure.
 
 To specify the number of digits after the decimal point, use `write_fixed`.
 
 ```c++
-end = zmij::write_fixed(buf, sizeof(buf), 3.14159, 2);  // "3.14"
+result = zmij::write_fixed(buf, sizeof(buf), 3.14159, 2);  // "3.14"
 ```
 
-In C, use `zmij_write`.
+In C, use `zmij_write`, which returns only a pointer past the output.
 
 ```c
 #include "zmij-c.h"

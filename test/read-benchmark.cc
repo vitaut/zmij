@@ -106,9 +106,10 @@ void add_generated_datasets() {
       uint64_t bits = rng();
       memcpy(&value, &bits, sizeof(value));
     } while (!std::isfinite(value));
-    random.emplace_back(buffer, zmij::write(buffer, sizeof(buffer), value));
+    random.emplace_back(buffer, zmij::write(buffer, sizeof(buffer), value).out);
     value = dist(rng);
-    uniform.emplace_back(buffer, zmij::write(buffer, sizeof(buffer), value));
+    uniform.emplace_back(buffer,
+                         zmij::write(buffer, sizeof(buffer), value).out);
   }
   add_dataset("random", random);
   add_dataset("uniform", uniform);

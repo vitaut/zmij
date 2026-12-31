@@ -201,6 +201,13 @@ template <typename Sig = uint64_t> struct dec_fp {
   bool negative;
 };
 
+/// Result of a bounded write. On allocation failure, the result is
+/// {nullptr, 0}.
+struct write_result {
+  char* out;    // Past the last character written.
+  size_t size;  // Full length, even if the output was truncated.
+};
+
 // Floating-point formatting style. Values match std::chars_format, so
 // general == fixed | scientific.
 enum class format {
@@ -1342,20 +1349,31 @@ inline auto write_hex(char* out, size_t n, long_double value, int precision,
 }
 #endif  // LDBL_MANT_DIG == DBL_MANT_DIG || !ZMIJ_USE_LONG_DOUBLE
 
-// Returns the past-the-end pointer after writing min(size, n) chars to `out`.
-constexpr auto clamp_end(char* out, size_t size, size_t n) noexcept -> char* {
-  return out + (size < n ? size : n);
+// Returns the result of writing [`out`, `end`) without truncation.
+constexpr auto full_result(char* out, char* end) noexcept -> write_result {
+  return {end, size_t(end - out)};
 }
 
-// Copies the result in [`buffer`, `end`) to `out`, truncating after `n` chars,
-// and returns the past-the-end pointer.
+// Returns the result of writing a representation of `size` chars to `out`,
+// truncating after `n` chars.
+constexpr auto clamped_result(char* out, size_t size, size_t n) noexcept
+    -> write_result {
+  return {out + (size < n ? size : n), size};
+}
+
+// Copies the representation in [`buffer`, `end`) to `out`, truncating after `n`
+// chars.
 inline ZMIJ_CONSTEXPR20 auto copy_clamped(char* out, size_t n,
                                           const char* buffer,
-                                          const char* end) noexcept -> char* {
+                                          const char* end) noexcept
+    -> write_result {
   size_t size = size_t(end - buffer);
-  if (is_constant_evaluated()) return copy_n(out, buffer, size < n ? size : n);
-  memcpy(out, buffer, size < n ? size : n);
-  return clamp_end(out, size, n);
+  size_t written = size < n ? size : n;
+  if (is_constant_evaluated())
+    copy_n(out, buffer, written);
+  else
+    memcpy(out, buffer, written);
+  return {out + written, size};
 }
 
 // Writes the decimal representation of unsigned value to out and returns one
@@ -1420,85 +1438,111 @@ template <> struct buffer_sizes<long_double> {
 /// Writes the shortest correctly rounded decimal representation of `value` to
 /// `out`, without a null terminator.
 ///
-/// Returns a pointer past the last character written; if the representation
-/// exceeds `n` characters, only the first `n` are written.
+/// Writes only the first `n` characters if the representation is longer.
+/// Returns a pointer past the last character written and the length of the
+/// complete representation, so the output is truncated if `size > n`.
 inline ZMIJ_CONSTEXPR20 auto write(char* out, size_t n, double value) noexcept
-    -> char* {
-  if (detail::is_constant_evaluated())
-    return detail::clamp_end(out, detail::write_constexpr(out, n, value), n);
+    -> write_result {
+  if (detail::is_constant_evaluated()) {
+    return detail::clamped_result(out, detail::write_constexpr(out, n, value),
+                                  n);
+  }
   char buffer[double_buffer_size];
-  if (n >= sizeof(buffer)) return detail::write(out, value);
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write(out, value));
   return detail::copy_clamped(out, n, buffer, detail::write(buffer, value));
 }
 
 inline ZMIJ_CONSTEXPR20 auto write(char* out, size_t n, float value) noexcept
-    -> char* {
-  if (detail::is_constant_evaluated())
-    return detail::clamp_end(out, detail::write_constexpr(out, n, value), n);
+    -> write_result {
+  if (detail::is_constant_evaluated()) {
+    return detail::clamped_result(out, detail::write_constexpr(out, n, value),
+                                  n);
+  }
   char buffer[float_buffer_size];
-  if (n >= sizeof(buffer)) return detail::write(out, value);
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write(out, value));
   return detail::copy_clamped(out, n, buffer, detail::write(buffer, value));
 }
 
-inline auto write(char* out, size_t n, long_double value) noexcept -> char* {
+inline auto write(char* out, size_t n, long_double value) noexcept
+    -> write_result {
   if (LDBL_MANT_DIG == DBL_MANT_DIG) return write(out, n, double(value));
-  return detail::clamp_end(out, detail::write_big(out, n, value), n);
+  return detail::clamped_result(out, detail::write_big(out, n, value), n);
 }
 
-/// Writes the decimal representation of `value` to `out` without a null
-/// terminator. Returns a pointer past the last character written; if the
-/// representation exceeds `n` characters, only the first `n` are written.
-inline auto write(char* out, size_t n, int value) noexcept -> char* {
+/// Writes the decimal representation of `value` to `out`, without a null
+/// terminator.
+///
+/// Writes only the first `n` characters if the representation is longer.
+/// Returns a pointer past the last character written and the length of the
+/// complete representation, so the output is truncated if `size > n`.
+inline auto write(char* out, size_t n, int value) noexcept -> write_result {
   char buffer[int32_buffer_size];
-  if (n >= sizeof(buffer)) return detail::write_signed(out, int32_t(value));
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write_signed(out, int32_t(value)));
   return detail::copy_clamped(out, n, buffer,
                               detail::write_signed(buffer, int32_t(value)));
 }
 
-inline auto write(char* out, size_t n, unsigned value) noexcept -> char* {
+inline auto write(char* out, size_t n, unsigned value) noexcept
+    -> write_result {
   char buffer[uint32_buffer_size];
-  if (n >= sizeof(buffer)) return detail::write_unsigned(out, uint32_t(value));
+  if (n >= sizeof(buffer)) {
+    return detail::full_result(out,
+                               detail::write_unsigned(out, uint32_t(value)));
+  }
   return detail::copy_clamped(out, n, buffer,
                               detail::write_unsigned(buffer, uint32_t(value)));
 }
 
-inline auto write(char* out, size_t n, long long value) noexcept -> char* {
+inline auto write(char* out, size_t n, long long value) noexcept
+    -> write_result {
   char buffer[int64_buffer_size];
-  if (n >= sizeof(buffer)) return detail::write_signed(out, int64_t(value));
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write_signed(out, int64_t(value)));
   return detail::copy_clamped(out, n, buffer,
                               detail::write_signed(buffer, int64_t(value)));
 }
 
 inline auto write(char* out, size_t n, unsigned long long value) noexcept
-    -> char* {
+    -> write_result {
   char buffer[uint64_buffer_size];
-  if (n >= sizeof(buffer)) return detail::write_unsigned(out, uint64_t(value));
+  if (n >= sizeof(buffer)) {
+    return detail::full_result(out,
+                               detail::write_unsigned(out, uint64_t(value)));
+  }
   return detail::copy_clamped(out, n, buffer,
                               detail::write_unsigned(buffer, uint64_t(value)));
 }
 
-inline auto write(char* out, size_t n, long value) noexcept -> char* {
+inline auto write(char* out, size_t n, long value) noexcept -> write_result {
   if (sizeof(long) <= sizeof(int32_t)) return write(out, n, int(value));
   return write(out, n, static_cast<long long>(value));
 }
 
-inline auto write(char* out, size_t n, unsigned long value) noexcept -> char* {
+inline auto write(char* out, size_t n, unsigned long value) noexcept
+    -> write_result {
   if (sizeof(unsigned long) <= sizeof(uint32_t))
     return write(out, n, static_cast<unsigned>(value));
   return write(out, n, static_cast<unsigned long long>(value));
 }
 
 #if ZMIJ_USE_INT128
-inline auto write(char* out, size_t n, __int128_t value) noexcept -> char* {
+inline auto write(char* out, size_t n, __int128_t value) noexcept
+    -> write_result {
   char buffer[int128_buffer_size];
-  if (n >= sizeof(buffer)) return detail::write_signed(out, value);
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write_signed(out, value));
   return detail::copy_clamped(out, n, buffer,
                               detail::write_signed(buffer, value));
 }
 
-inline auto write(char* out, size_t n, __uint128_t value) noexcept -> char* {
+inline auto write(char* out, size_t n, __uint128_t value) noexcept
+    -> write_result {
   char buffer[uint128_buffer_size];
-  if (n >= sizeof(buffer)) return detail::write_unsigned(out, value);
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write_unsigned(out, value));
   return detail::copy_clamped(out, n, buffer,
                               detail::write_unsigned(buffer, value));
 }
@@ -1508,45 +1552,53 @@ inline auto write(char* out, size_t n, __uint128_t value) noexcept -> char* {
 /// decimal point (e.g. 1.234e+05) to `out`, without a null terminator, like
 /// printf's %e. A negative `precision` defaults to 6.
 ///
-/// Returns a pointer past the last character written; if the representation
-/// exceeds `n` characters, only the first `n` are written. The `long double`
-/// overload returns nullptr on allocation failure.
+/// Writes only the first `n` characters if the representation is longer.
+/// Returns a pointer past the last character written and the length of the
+/// complete representation, so the output is truncated if `size > n`. The
+/// `long double` overload returns {nullptr, 0} on allocation failure.
 inline ZMIJ_CONSTEXPR20 auto write_scientific(char* out, size_t n, double value,
-                                              int precision) noexcept -> char* {
+                                              int precision) noexcept
+    -> write_result {
   if (precision < 0) precision = 6;
   if (precision >= 18 || detail::is_constant_evaluated()) {
     auto size = detail::write_big(out, n, value, precision, format::scientific);
-    return detail::clamp_end(out, size, n);
+    return detail::clamped_result(out, size, n);
   }
   char buffer[buffer_sizes<double>::scientific];
-  if (n >= sizeof(buffer))
-    return detail::write_scientific(out, value, precision + 1);
+  if (n >= sizeof(buffer)) {
+    return detail::full_result(
+        out, detail::write_scientific(out, value, precision + 1));
+  }
   return detail::copy_clamped(
       out, n, buffer, detail::write_scientific(buffer, value, precision + 1));
 }
 
 inline ZMIJ_CONSTEXPR20 auto write_scientific(char* out, size_t n, float value,
-                                              int precision) noexcept -> char* {
+                                              int precision) noexcept
+    -> write_result {
   if (precision < 0) precision = 6;
   if (precision >= 18 || detail::is_constant_evaluated()) {
     auto size =
         detail::write_big(out, n, double(value), precision, format::scientific);
-    return detail::clamp_end(out, size, n);
+    return detail::clamped_result(out, size, n);
   }
   char buffer[buffer_sizes<float>::scientific];
-  if (n >= sizeof(buffer))
-    return detail::write_scientific(out, value, precision + 1);
+  if (n >= sizeof(buffer)) {
+    return detail::full_result(
+        out, detail::write_scientific(out, value, precision + 1));
+  }
   return detail::copy_clamped(
       out, n, buffer, detail::write_scientific(buffer, value, precision + 1));
 }
 
 inline auto write_scientific(char* out, size_t n, long_double value,
-                             int precision) noexcept -> char* {
+                             int precision) noexcept -> write_result {
   if (double(value) == value)
     return write_scientific(out, n, double(value), precision);
   if (precision < 0) precision = 6;
   auto size = detail::write_big(out, n, value, precision, format::scientific);
-  return size != 0 ? detail::clamp_end(out, size, n) : nullptr;
+  if (size == 0) return {nullptr, 0};
+  return detail::clamped_result(out, size, n);
 }
 
 /// Writes `value` in general format with up to `precision` significant digits
@@ -1555,43 +1607,53 @@ inline auto write_scientific(char* out, size_t n, long_double value,
 /// [-4, precision), and scientific otherwise. A negative `precision` defaults
 /// to 6 and zero is treated as 1, matching printf.
 ///
-/// Returns a pointer past the last character written; if the representation
-/// exceeds `n` characters, only the first `n` are written. The `long double`
-/// overload returns nullptr on allocation failure.
+/// Writes only the first `n` characters if the representation is longer.
+/// Returns a pointer past the last character written and the length of the
+/// complete representation, so the output is truncated if `size > n`. The
+/// `long double` overload returns {nullptr, 0} on allocation failure.
 inline ZMIJ_CONSTEXPR20 auto write_general(char* out, size_t n, double value,
-                                           int precision) noexcept -> char* {
+                                           int precision) noexcept
+    -> write_result {
   if (precision <= 1) precision = precision < 0 ? 6 : 1;
   if (precision > 18 || detail::is_constant_evaluated()) {
     auto size = detail::write_big(out, n, value, precision, format::general);
-    return detail::clamp_end(out, size, n);
+    return detail::clamped_result(out, size, n);
   }
   char buffer[buffer_sizes<double>::scientific];
-  if (n >= sizeof(buffer)) return detail::write_general(out, value, precision);
+  if (n >= sizeof(buffer)) {
+    return detail::full_result(out,
+                               detail::write_general(out, value, precision));
+  }
   return detail::copy_clamped(out, n, buffer,
                               detail::write_general(buffer, value, precision));
 }
 
 inline ZMIJ_CONSTEXPR20 auto write_general(char* out, size_t n, float value,
-                                           int precision) noexcept -> char* {
+                                           int precision) noexcept
+    -> write_result {
   if (precision <= 1) precision = precision < 0 ? 6 : 1;
   if (precision > 18 || detail::is_constant_evaluated()) {
     auto size =
         detail::write_big(out, n, double(value), precision, format::general);
-    return detail::clamp_end(out, size, n);
+    return detail::clamped_result(out, size, n);
   }
   char buffer[buffer_sizes<float>::scientific];
-  if (n >= sizeof(buffer)) return detail::write_general(out, value, precision);
+  if (n >= sizeof(buffer)) {
+    return detail::full_result(out,
+                               detail::write_general(out, value, precision));
+  }
   return detail::copy_clamped(out, n, buffer,
                               detail::write_general(buffer, value, precision));
 }
 
 inline auto write_general(char* out, size_t n, long_double value,
-                          int precision) noexcept -> char* {
+                          int precision) noexcept -> write_result {
   if (double(value) == value)
     return write_general(out, n, double(value), precision);
   if (precision <= 1) precision = precision < 0 ? 6 : 1;
   auto size = detail::write_big(out, n, value, precision, format::general);
-  return size != 0 ? detail::clamp_end(out, size, n) : nullptr;
+  if (size == 0) return {nullptr, 0};
+  return detail::clamped_result(out, size, n);
 }
 
 /// Writes `value` in fixed notation with exactly `precision` digits after the
@@ -1599,43 +1661,49 @@ inline auto write_general(char* out, size_t n, long_double value,
 /// is the exact value correctly rounded (ties to even), matching printf's %f.
 /// A negative `precision` defaults to 6.
 ///
-/// Returns a pointer past the last character written; if the representation
-/// exceeds `n` characters, only the first `n` are written. The `long double`
-/// overload returns nullptr on allocation failure.
+/// Writes only the first `n` characters if the representation is longer.
+/// Returns a pointer past the last character written and the length of the
+/// complete representation, so the output is truncated if `size > n`. The
+/// `long double` overload returns {nullptr, 0} on allocation failure.
 inline ZMIJ_CONSTEXPR20 auto write_fixed(char* out, size_t n, double value,
-                                         int precision) noexcept -> char* {
+                                         int precision) noexcept
+    -> write_result {
   if (precision < 0) precision = 6;
   if (precision > 18 || detail::is_constant_evaluated()) {
     auto size = detail::write_big(out, n, value, precision, format::fixed);
-    return detail::clamp_end(out, size, n);
+    return detail::clamped_result(out, size, n);
   }
   char buffer[buffer_sizes<double>::fixed];
-  if (n >= sizeof(buffer)) return detail::write_fixed(out, value, precision);
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write_fixed(out, value, precision));
   return detail::copy_clamped(out, n, buffer,
                               detail::write_fixed(buffer, value, precision));
 }
 
 inline ZMIJ_CONSTEXPR20 auto write_fixed(char* out, size_t n, float value,
-                                         int precision) noexcept -> char* {
+                                         int precision) noexcept
+    -> write_result {
   if (precision < 0) precision = 6;
   if (precision > 18 || detail::is_constant_evaluated()) {
     auto size =
         detail::write_big(out, n, double(value), precision, format::fixed);
-    return detail::clamp_end(out, size, n);
+    return detail::clamped_result(out, size, n);
   }
   char buffer[buffer_sizes<float>::fixed];
-  if (n >= sizeof(buffer)) return detail::write_fixed(out, value, precision);
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write_fixed(out, value, precision));
   return detail::copy_clamped(out, n, buffer,
                               detail::write_fixed(buffer, value, precision));
 }
 
 inline auto write_fixed(char* out, size_t n, long_double value,
-                        int precision) noexcept -> char* {
+                        int precision) noexcept -> write_result {
   if (double(value) == value)
     return write_fixed(out, n, double(value), precision);
   if (precision < 0) precision = 6;
   auto size = detail::write_big(out, n, value, precision, format::fixed);
-  return size != 0 ? detail::clamp_end(out, size, n) : nullptr;
+  if (size == 0) return {nullptr, 0};
+  return detail::clamped_result(out, size, n);
 }
 
 /// Writes `value` in hexadecimal floating-point notation (like printf's %a) in
@@ -1643,26 +1711,30 @@ inline auto write_fixed(char* out, size_t n, long_double value,
 /// Subnormals have a leading 0 and the minimum exponent, like glibc's printf
 /// and std::to_chars (e.g. 0x0.0000000000001p-1022).
 ///
-/// Returns a pointer past the last character written; if the representation
-/// exceeds `n` characters, only the first `n` are written.
+/// Writes only the first `n` characters if the representation is longer.
+/// Returns a pointer past the last character written and the length of the
+/// complete representation, so the output is truncated if `size > n`.
 inline ZMIJ_CONSTEXPR20 auto write_hex(char* out, size_t n,
-                                       double value) noexcept -> char* {
+                                       double value) noexcept -> write_result {
   char buffer[buffer_sizes<double>::hex];
-  if (n >= sizeof(buffer)) return detail::write_hex(out, value);
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write_hex(out, value));
   return detail::copy_clamped(out, n, buffer, detail::write_hex(buffer, value));
 }
 
 inline ZMIJ_CONSTEXPR20 auto write_hex(char* out, size_t n,
-                                       float value) noexcept -> char* {
+                                       float value) noexcept -> write_result {
   char buffer[buffer_sizes<float>::hex];
-  if (n >= sizeof(buffer)) return detail::write_hex(out, value);
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write_hex(out, value));
   return detail::copy_clamped(out, n, buffer, detail::write_hex(buffer, value));
 }
 
 inline auto write_hex(char* out, size_t n, long_double value) noexcept
-    -> char* {
+    -> write_result {
   char buffer[buffer_sizes<long_double>::hex];
-  if (n >= sizeof(buffer)) return detail::write_hex(out, value);
+  if (n >= sizeof(buffer))
+    return detail::full_result(out, detail::write_hex(out, value));
   return detail::copy_clamped(out, n, buffer, detail::write_hex(buffer, value));
 }
 

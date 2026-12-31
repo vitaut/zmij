@@ -8,6 +8,7 @@
 
 #ifndef ZMIJ_C
 #  include "zmij-int.cc"
+#  define ZMIJ_C 0
 #else
 extern "C" {
 #  include "zmij-c.h"
@@ -24,30 +25,36 @@ enum {
   int128_buffer_size = zmij_int128_buffer_size,
 };
 
-auto write(char* out, size_t n, int value) noexcept -> char* {
-  return zmij_write_int(out, n, value);
+struct write_result {
+  char* out;
+  size_t size;  // Always 0 because the C API doesn't report the full length.
+};
+
+auto write(char* out, size_t n, int value) noexcept -> write_result {
+  return {zmij_write_int(out, n, value)};
 }
-auto write(char* out, size_t n, unsigned value) noexcept -> char* {
-  return zmij_write_uint(out, n, value);
+auto write(char* out, size_t n, unsigned value) noexcept -> write_result {
+  return {zmij_write_uint(out, n, value)};
 }
-auto write(char* out, size_t n, long value) noexcept -> char* {
-  return zmij_write_long(out, n, value);
+auto write(char* out, size_t n, long value) noexcept -> write_result {
+  return {zmij_write_long(out, n, value)};
 }
-auto write(char* out, size_t n, unsigned long value) noexcept -> char* {
-  return zmij_write_ulong(out, n, value);
+auto write(char* out, size_t n, unsigned long value) noexcept -> write_result {
+  return {zmij_write_ulong(out, n, value)};
 }
-auto write(char* out, size_t n, long long value) noexcept -> char* {
-  return zmij_write_llong(out, n, value);
+auto write(char* out, size_t n, long long value) noexcept -> write_result {
+  return {zmij_write_llong(out, n, value)};
 }
-auto write(char* out, size_t n, unsigned long long value) noexcept -> char* {
-  return zmij_write_ullong(out, n, value);
+auto write(char* out, size_t n, unsigned long long value) noexcept
+    -> write_result {
+  return {zmij_write_ullong(out, n, value)};
 }
 #  if ZMIJ_USE_INT128
-auto write(char* out, size_t n, __int128_t value) noexcept -> char* {
-  return zmij_write_int128(out, n, value);
+auto write(char* out, size_t n, __int128_t value) noexcept -> write_result {
+  return {zmij_write_int128(out, n, value)};
 }
-auto write(char* out, size_t n, __uint128_t value) noexcept -> char* {
-  return zmij_write_uint128(out, n, value);
+auto write(char* out, size_t n, __uint128_t value) noexcept -> write_result {
+  return {zmij_write_uint128(out, n, value)};
 }
 #  endif
 }  // namespace zmij
@@ -108,7 +115,7 @@ template <typename T> auto zmij_to_string(T value) -> std::string {
   char storage[size + 2 * guard_size];
   memset(storage, '?', sizeof(storage));
   char* buffer = storage + guard_size;
-  char* end = zmij::write(buffer, size, value);
+  char* end = zmij::write(buffer, size, value).out;
   size_t under = find_clobbered(storage, guard_size);
   EXPECT_EQ(under, guard_size) << "buffer underrun at offset "
                                << ptrdiff_t(under) - ptrdiff_t(guard_size);
@@ -191,12 +198,19 @@ TYPED_TEST(int_test, boundary_values) {
 
 TEST(int_api_test, truncation) {
   char buffer[4];
-  char* end = zmij::write(buffer, 4, 123456);
+  char* end = zmij::write(buffer, 4, 123456).out;
   EXPECT_EQ(std::string(buffer, end), "1234");
-  end = zmij::write(buffer, 4, -123456);
+  end = zmij::write(buffer, 4, -123456).out;
   EXPECT_EQ(std::string(buffer, end), "-123");
-  end = zmij::write(buffer, 0, 42);
+  end = zmij::write(buffer, 4, 1234u).out;  // exact fit
+  EXPECT_EQ(std::string(buffer, end), "1234");
+  end = zmij::write(buffer, 0, 42).out;
   EXPECT_EQ(end, buffer);
+  if (!ZMIJ_C) {
+    EXPECT_EQ(zmij::write(buffer, 4, -123456).size, 7u);
+    EXPECT_EQ(zmij::write(buffer, 4, 1234u).size, 4u);
+    EXPECT_EQ(zmij::write(buffer, 0, 42).size, 2u);
+  }
 }
 
 }  // namespace

@@ -42,41 +42,46 @@ auto to_decimal(float value) noexcept -> zmij_decimal {
   return zmij_to_decimal_f(value);
 }
 
-auto write(char* out, size_t n, double value) noexcept -> char* {
-  return zmij_write(out, n, value);
+struct write_result {
+  char* out;
+  size_t size;  // Always 0 because the C API doesn't report the full length.
+};
+
+auto write(char* out, size_t n, double value) noexcept -> write_result {
+  return {zmij_write(out, n, value)};
 }
-auto write(char* out, size_t n, float value) noexcept -> char* {
-  return zmij_write_f(out, n, value);
+auto write(char* out, size_t n, float value) noexcept -> write_result {
+  return {zmij_write_f(out, n, value)};
 }
 auto write_scientific(char* out, size_t n, double value, int precision) noexcept
-    -> char* {
-  return zmij_write_scientific(out, n, value, precision);
+    -> write_result {
+  return {zmij_write_scientific(out, n, value, precision)};
 }
 auto write_scientific(char* out, size_t n, float value, int precision) noexcept
-    -> char* {
-  return zmij_write_scientific_f(out, n, value, precision);
+    -> write_result {
+  return {zmij_write_scientific_f(out, n, value, precision)};
 }
 auto write_general(char* out, size_t n, double value, int precision) noexcept
-    -> char* {
-  return zmij_write_general(out, n, value, precision);
+    -> write_result {
+  return {zmij_write_general(out, n, value, precision)};
 }
 auto write_general(char* out, size_t n, float value, int precision) noexcept
-    -> char* {
-  return zmij_write_general_f(out, n, value, precision);
+    -> write_result {
+  return {zmij_write_general_f(out, n, value, precision)};
 }
 auto write_fixed(char* out, size_t n, double value, int precision) noexcept
-    -> char* {
-  return zmij_write_fixed(out, n, value, precision);
+    -> write_result {
+  return {zmij_write_fixed(out, n, value, precision)};
 }
 auto write_fixed(char* out, size_t n, float value, int precision) noexcept
-    -> char* {
-  return zmij_write_fixed_f(out, n, value, precision);
+    -> write_result {
+  return {zmij_write_fixed_f(out, n, value, precision)};
 }
-auto write_hex(char* out, size_t n, double value) noexcept -> char* {
-  return zmij_write_hex(out, n, value);
+auto write_hex(char* out, size_t n, double value) noexcept -> write_result {
+  return {zmij_write_hex(out, n, value)};
 }
-auto write_hex(char* out, size_t n, float value) noexcept -> char* {
-  return zmij_write_hex_f(out, n, value);
+auto write_hex(char* out, size_t n, float value) noexcept -> write_result {
+  return {zmij_write_hex_f(out, n, value)};
 }
 }  // namespace zmij
 #endif
@@ -102,14 +107,14 @@ typedef long double long_double;
 auto to_shortest(double value) -> std::string {
   char buffer[zmij::double_buffer_size + 1] = {};
   memset(buffer, '?', sizeof(buffer));
-  auto end = zmij::write(buffer + 1, sizeof(buffer), value);
+  auto end = zmij::write(buffer + 1, sizeof(buffer), value).out;
   if (buffer[0] != '?') throw std::runtime_error("buffer underrun");
   return {buffer + 1, end};
 }
 
 auto to_shortest(float value) -> std::string {
   char buffer[zmij::float_buffer_size] = {};
-  auto end = zmij::write(buffer, sizeof(buffer), value);
+  auto end = zmij::write(buffer, sizeof(buffer), value).out;
   return {buffer, end};
 }
 
@@ -183,7 +188,7 @@ TEST(float_test, powers_of_two) { check_powers_of_two<float>(); }
 TEST(float_test, no_overrun) {
   char buffer[zmij::float_buffer_size + 1];
   memset(buffer, '?', sizeof(buffer));
-  auto end = zmij::write(buffer, zmij::float_buffer_size, -1.00000005e+15f);
+  auto end = zmij::write(buffer, zmij::float_buffer_size, -1.00000005e+15f).out;
   EXPECT_EQ(std::string(buffer, end), std::string("-1.00000005e+15"));
   EXPECT_EQ(buffer[zmij::float_buffer_size], '?');
 }
@@ -191,7 +196,7 @@ TEST(float_test, no_overrun) {
 TEST(float_test, no_buffer) {
   float value = 6.62607e-34;
   char buffer[zmij::float_buffer_size];
-  auto end = zmij::write(buffer, sizeof(buffer), value);
+  auto end = zmij::write(buffer, sizeof(buffer), value).out;
   std::string result(buffer, end);
   EXPECT_EQ(result, "6.62607e-34");
 }
@@ -206,39 +211,41 @@ TEST(float_test, fixed_with_zeros) {
 static auto to_scientific(float value, int precision) -> std::string {
   char buffer[zmij::buffer_sizes<float>::scientific];
   return {buffer,
-          zmij::write_scientific(buffer, sizeof(buffer), value, precision)};
+          zmij::write_scientific(buffer, sizeof(buffer), value, precision).out};
 }
 static auto to_scientific(double value, int precision) -> std::string {
   char buffer[zmij::buffer_sizes<double>::scientific];
   return {buffer,
-          zmij::write_scientific(buffer, sizeof(buffer), value, precision)};
+          zmij::write_scientific(buffer, sizeof(buffer), value, precision).out};
 }
 
 // Writes `value` with up to `precision` significant digits in general format.
 static auto to_general(float value, int precision) -> std::string {
   char buffer[zmij::buffer_sizes<float>::scientific];
   return {buffer,
-          zmij::write_general(buffer, sizeof(buffer), value, precision)};
+          zmij::write_general(buffer, sizeof(buffer), value, precision).out};
 }
 static auto to_general(double value, int precision) -> std::string {
   char buffer[zmij::buffer_sizes<double>::scientific];
   return {buffer,
-          zmij::write_general(buffer, sizeof(buffer), value, precision)};
+          zmij::write_general(buffer, sizeof(buffer), value, precision).out};
 }
 
 // Writes `value` with exactly `precision` digits after the point.
 static auto to_fixed(float value, int precision) -> std::string {
   char buffer[zmij::buffer_sizes<float>::fixed];
-  return {buffer, zmij::write_fixed(buffer, sizeof(buffer), value, precision)};
+  return {buffer,
+          zmij::write_fixed(buffer, sizeof(buffer), value, precision).out};
 }
 static auto to_fixed(double value, int precision) -> std::string {
   char buffer[zmij::buffer_sizes<double>::fixed];
-  return {buffer, zmij::write_fixed(buffer, sizeof(buffer), value, precision)};
+  return {buffer,
+          zmij::write_fixed(buffer, sizeof(buffer), value, precision).out};
 }
 
 template <typename Float> static auto to_hex(Float value) -> std::string {
   char buffer[zmij::buffer_sizes<Float>::hex];
-  return {buffer, zmij::write_hex(buffer, sizeof(buffer), value)};
+  return {buffer, zmij::write_hex(buffer, sizeof(buffer), value).out};
 }
 
 #if !ZMIJ_C
@@ -383,15 +390,15 @@ TEST(float_test, write_fixed) {
 TEST(float_test, write_big) {
   auto check = [](float value, int precision) {
     char buf[200], ref[200];
-    char* end = zmij::write_scientific(buf, sizeof(buf), value, precision);
+    char* end = zmij::write_scientific(buf, sizeof(buf), value, precision).out;
     snprintf(ref, sizeof(ref), "%.*e", precision, double(value));
     EXPECT_EQ(std::string(buf, end), std::string(ref))
         << "scientific value=" << value << " precision=" << precision;
-    end = zmij::write_general(buf, sizeof(buf), value, precision);
+    end = zmij::write_general(buf, sizeof(buf), value, precision).out;
     snprintf(ref, sizeof(ref), "%.*g", precision, double(value));
     EXPECT_EQ(std::string(buf, end), std::string(ref))
         << "general value=" << value << " precision=" << precision;
-    end = zmij::write_fixed(buf, sizeof(buf), value, precision);
+    end = zmij::write_fixed(buf, sizeof(buf), value, precision).out;
     snprintf(ref, sizeof(ref), "%.*f", precision, double(value));
     EXPECT_EQ(std::string(buf, end), std::string(ref))
         << "fixed value=" << value << " precision=" << precision;
@@ -558,7 +565,8 @@ TEST(double_test, no_overrun) {
   char buffer[zmij::double_buffer_size + 1];
   memset(buffer, '?', sizeof(buffer));
   auto end =
-      zmij::write(buffer, zmij::double_buffer_size, -1.2345678901234567e+123);
+      zmij::write(buffer, zmij::double_buffer_size, -1.2345678901234567e+123)
+          .out;
   EXPECT_EQ(std::string(buffer, end), std::string("-1.2345678901234567e+123"));
   EXPECT_EQ(buffer[zmij::double_buffer_size], '?');
 }
@@ -568,9 +576,23 @@ TEST(double_test, no_underrun) { to_shortest(9.061488e+15); }
 TEST(double_test, no_buffer) {
   double value = 6.62607015e-34;
   char buffer[zmij::double_buffer_size];
-  auto end = zmij::write(buffer, sizeof(buffer), value);
+  auto end = zmij::write(buffer, sizeof(buffer), value).out;
   std::string result(buffer, end);
   EXPECT_EQ(result, "6.62607015e-34");
+}
+
+TEST(double_test, write_truncated) {
+  const std::string expected = "-1.25";
+  for (size_t n : {size_t(0), size_t(4), size_t(5),
+                   size_t(zmij::double_buffer_size)}) {
+    SCOPED_TRACE(n);
+    char buf[zmij::double_buffer_size + 1];
+    memset(buf, '?', sizeof(buf));
+    auto result = zmij::write(buf, n, -1.25);
+    EXPECT_EQ(std::string(buf, result.out), expected.substr(0, n));
+    EXPECT_EQ(buf[n], '?');
+    if (!ZMIJ_C) EXPECT_EQ(result.size, expected.size());
+  }
 }
 
 #if !ZMIJ_C
@@ -809,7 +831,7 @@ TEST(double_test, write_fixed) {
   memset(buf, '?', sizeof(buf));
   double value = -std::numeric_limits<double>::max();
   char* end =
-      zmij::write_fixed(buf, zmij::buffer_sizes<double>::fixed, value, 18);
+      zmij::write_fixed(buf, zmij::buffer_sizes<double>::fixed, value, 18).out;
   snprintf(ref, sizeof(ref), "%.18f", value);
   EXPECT_EQ(std::string(buf, end), std::string(ref));
   EXPECT_EQ(end, buf + zmij::buffer_sizes<double>::fixed);
@@ -821,16 +843,16 @@ TEST(double_test, negative_precision) {
   // (and treats 0 as 1 for %g), and check we produce identical output.
   double value = 1234.5678;
   char buf[64], ref[64];
-  char* end = zmij::write_scientific(buf, sizeof(buf), value, -1);
+  char* end = zmij::write_scientific(buf, sizeof(buf), value, -1).out;
   snprintf(ref, sizeof(ref), "%.*e", -1, value);
   EXPECT_EQ(std::string(buf, end), ref);
-  end = zmij::write_fixed(buf, sizeof(buf), value, -5);
+  end = zmij::write_fixed(buf, sizeof(buf), value, -5).out;
   snprintf(ref, sizeof(ref), "%.*f", -5, value);
   EXPECT_EQ(std::string(buf, end), ref);
-  end = zmij::write_general(buf, sizeof(buf), value, -1);
+  end = zmij::write_general(buf, sizeof(buf), value, -1).out;
   snprintf(ref, sizeof(ref), "%.*g", -1, value);
   EXPECT_EQ(std::string(buf, end), ref);
-  end = zmij::write_general(buf, sizeof(buf), value, 0);
+  end = zmij::write_general(buf, sizeof(buf), value, 0).out;
   snprintf(ref, sizeof(ref), "%.*g", 0, value);
   EXPECT_EQ(std::string(buf, end), ref);
 }
@@ -854,15 +876,15 @@ TEST(double_test, write_precision_irregular) {
 TEST(double_test, write_big) {
   auto check = [](double value, int precision) {
     char buf[1200], ref[1200];
-    char* end = zmij::write_scientific(buf, sizeof(buf), value, precision);
+    char* end = zmij::write_scientific(buf, sizeof(buf), value, precision).out;
     snprintf(ref, sizeof(ref), "%.*e", precision, value);
     EXPECT_EQ(std::string(buf, end), std::string(ref))
         << "scientific value=" << value << " precision=" << precision;
-    end = zmij::write_general(buf, sizeof(buf), value, precision);
+    end = zmij::write_general(buf, sizeof(buf), value, precision).out;
     snprintf(ref, sizeof(ref), "%.*g", precision, value);
     EXPECT_EQ(std::string(buf, end), std::string(ref))
         << "general value=" << value << " precision=" << precision;
-    end = zmij::write_fixed(buf, sizeof(buf), value, precision);
+    end = zmij::write_fixed(buf, sizeof(buf), value, precision).out;
     snprintf(ref, sizeof(ref), "%.*f", precision, value);
     EXPECT_EQ(std::string(buf, end), std::string(ref))
         << "fixed value=" << value << " precision=" << precision;
@@ -894,29 +916,33 @@ TEST(double_test, write_big) {
 TEST(double_test, write_big_truncated) {
   char buf[8];
   memset(buf, '?', sizeof(buf));
-  char* end = zmij::write_scientific(buf, 5, 1.5, 30);
+  char* end = zmij::write_scientific(buf, 5, 1.5, 30).out;
   EXPECT_EQ(std::string(buf, end), "1.500");  // first 5 of 1.500...e+00
   EXPECT_EQ(end, buf + 5);
   EXPECT_EQ(buf[5], '?');  // no overrun past the requested size
 
   memset(buf, '?', sizeof(buf));
-  end = zmij::write_general(buf, 5, 0.1, 30);
+  end = zmij::write_general(buf, 5, 0.1, 30).out;
   EXPECT_EQ(std::string(buf, end), "0.100");  // first 5 of 0.10000...
   EXPECT_EQ(end, buf + 5);
   EXPECT_EQ(buf[5], '?');
 
   memset(buf, '?', sizeof(buf));
-  end = zmij::write_fixed(buf, 5, 1.5, 30);
+  end = zmij::write_fixed(buf, 5, 1.5, 30).out;
   EXPECT_EQ(std::string(buf, end), "1.500");  // first 5 of 1.5000...
   EXPECT_EQ(end, buf + 5);
   EXPECT_EQ(buf[5], '?');
 
   // A precision near INT_MAX doesn't overflow the digit count.
   const int max_int = std::numeric_limits<int>::max();
-  end = zmij::write_scientific(buf, 5, 1.5, max_int);
-  EXPECT_EQ(std::string(buf, end), "1.500");
-  end = zmij::write_fixed(buf, 5, 1e300, max_int);
-  EXPECT_EQ(std::string(buf, end), "10000");
+  auto result = zmij::write_scientific(buf, 5, 1.5, max_int);
+  EXPECT_EQ(std::string(buf, result.out), "1.500");
+  // "1.", max_int digits and "e+00"
+  if (!ZMIJ_C) EXPECT_EQ(result.size, size_t(max_int) + 6);
+  result = zmij::write_fixed(buf, 5, 1e300, max_int);
+  EXPECT_EQ(std::string(buf, result.out), "10000");
+  // 301 digits, a point and max_int digits
+  if (!ZMIJ_C) EXPECT_EQ(result.size, size_t(max_int) + 302);
 }
 
 #if !ZMIJ_C
@@ -964,7 +990,7 @@ TEST(double_test, write_big_reports_true_length) {
 constexpr auto general_equals(double value, int precision, const char* expected)
     -> bool {
   char buf[64] = {};
-  char* end = zmij::write_general(buf, sizeof(buf), value, precision);
+  char* end = zmij::write_general(buf, sizeof(buf), value, precision).out;
   int i = 0;
   for (; buf + i != end; ++i) {
     if (buf[i] != expected[i]) return false;
@@ -972,6 +998,16 @@ constexpr auto general_equals(double value, int precision, const char* expected)
   return expected[i] == '\0';
 }
 static_assert(general_equals(1e23, 21, "9.99999999999999916114e+22"), "");
+
+// Truncated writes report the full length in constant evaluation.
+constexpr auto reports_full_size() -> bool {
+  char buf[4] = {};
+  auto shortest = zmij::write(buf, sizeof(buf), -1.25);
+  if (shortest.out != buf + 4 || shortest.size != 5) return false;
+  auto hex = zmij::write_hex(buf, sizeof(buf), -1.5);
+  return hex.out == buf + 4 && hex.size == 9;
+}
+static_assert(reports_full_size(), "");
 #endif
 
 #if ZMIJ_USE_LONG_DOUBLE
@@ -1018,7 +1054,8 @@ TEST(long_double_test, write_scientific) {
   char buf[80], ref[80];
   for (long double value : {1.5, 0.0, 1e300, 5e-324}) {
     for (int precision : {-1, 0, 6, 20}) {
-      char* end = zmij::write_scientific(buf, sizeof(buf), value, precision);
+      char* end =
+          zmij::write_scientific(buf, sizeof(buf), value, precision).out;
       snprintf(ref, sizeof(ref), "%.*Le", precision < 0 ? 6 : precision, value);
       EXPECT_EQ(std::string(buf, end), std::string(ref))
           << "value=" << double(value) << " precision=" << precision;
@@ -1030,7 +1067,7 @@ TEST(long_double_test, write_general) {
   char buf[360], ref[360];
   for (long double value : {1.5, 0.0, 123456.0, 1e300, 5e-324}) {
     for (int precision : {-1, 0, 1, 6, 20}) {
-      char* end = zmij::write_general(buf, sizeof(buf), value, precision);
+      char* end = zmij::write_general(buf, sizeof(buf), value, precision).out;
       int p = precision < 0 ? 6 : precision;
       snprintf(ref, sizeof(ref), "%.*Lg", p, value);
       EXPECT_EQ(std::string(buf, end), std::string(ref))
@@ -1043,7 +1080,7 @@ TEST(long_double_test, write_fixed) {
   char buf[360], ref[360];
   for (long double value : {1.5, 0.0, 123456.0, 5e-324}) {
     for (int precision : {-1, 0, 6, 20}) {
-      char* end = zmij::write_fixed(buf, sizeof(buf), value, precision);
+      char* end = zmij::write_fixed(buf, sizeof(buf), value, precision).out;
       snprintf(ref, sizeof(ref), "%.*Lf", precision < 0 ? 6 : precision, value);
       EXPECT_EQ(std::string(buf, end), std::string(ref))
           << "value=" << double(value) << " precision=" << precision;
@@ -1067,15 +1104,16 @@ TEST(long_double_test, extended) {
   for (long double value : values) {
     for (int precision : {-1, 0, 1, 20, 40}) {
       int p = precision < 0 ? 6 : precision;
-      char* end = zmij::write_scientific(buf, sizeof(buf), value, precision);
+      char* end =
+          zmij::write_scientific(buf, sizeof(buf), value, precision).out;
       snprintf(ref, sizeof(ref), "%.*Le", p, value);
       EXPECT_EQ(std::string(buf, end), std::string(ref))
           << "scientific value=" << value << " precision=" << precision;
-      end = zmij::write_fixed(buf, sizeof(buf), value, precision);
+      end = zmij::write_fixed(buf, sizeof(buf), value, precision).out;
       snprintf(ref, sizeof(ref), "%.*Lf", p, value);
       EXPECT_EQ(std::string(buf, end), std::string(ref))
           << "fixed value=" << value << " precision=" << precision;
-      end = zmij::write_general(buf, sizeof(buf), value, precision);
+      end = zmij::write_general(buf, sizeof(buf), value, precision).out;
       snprintf(ref, sizeof(ref), "%.*Lg", p, value);
       EXPECT_EQ(std::string(buf, end), std::string(ref))
           << "general value=" << value << " precision=" << precision;
@@ -1088,7 +1126,7 @@ TEST(long_double_test, to_chars) {
   char buf[64], ref[64];
   for (long double value : {1.5L, 0.0L, 1e300L, 5e-324L}) {
     auto r = zmij::to_chars(buf, buf + sizeof(buf), value);
-    char* end = zmij::write(ref, sizeof(ref), value);
+    char* end = zmij::write(ref, sizeof(ref), value).out;
     EXPECT_EQ(r.ec, std::errc());
     EXPECT_EQ(std::string(buf, r.ptr), std::string(ref, end))
         << "value=" << double(value);
@@ -1098,7 +1136,7 @@ TEST(long_double_test, to_chars) {
     // An extended value drives write_big (shortest) not the double path.
     long double extended = 1.0L + 0x1p-63L;
     auto r = zmij::to_chars(buf, buf + sizeof(buf), extended);
-    char* end = zmij::write(ref, sizeof(ref), extended);
+    char* end = zmij::write(ref, sizeof(ref), extended).out;
     EXPECT_EQ(r.ec, std::errc());
     EXPECT_EQ(std::string(buf, r.ptr), std::string(ref, end));
   }
@@ -1222,7 +1260,7 @@ TEST(long_double_test, write_shortest) {
   auto check = [](long double value) {
     char buf[zmij::long_double_buffer_size + 1];
     memset(buf, '?', sizeof(buf));
-    char* end = zmij::write(buf + 1, sizeof(buf) - 1, value);
+    char* end = zmij::write(buf + 1, sizeof(buf) - 1, value).out;
     ASSERT_EQ(buf[0], '?') << "buffer underrun";
     std::string s(buf + 1, end);
     EXPECT_EQ(strtold(s.c_str(), nullptr), value) << "roundtrip " << s;
@@ -1312,7 +1350,7 @@ TEST(long_double_test, pseudo_denormal) {
   auto* p = reinterpret_cast<unsigned char*>(&value);
   for (size_t i = 0; i < sizeof(value); ++i) p[i] = bytes[i];
   char buf[zmij::long_double_buffer_size];
-  EXPECT_EQ(std::string(buf, zmij::write(buf, sizeof(buf), value)),
+  EXPECT_EQ(std::string(buf, zmij::write(buf, sizeof(buf), value).out),
             "-3.3621031431120935063e-4932");
 }
 #endif  // ZMIJ_USE_LONG_DOUBLE
@@ -1411,8 +1449,9 @@ TEST(double_test, write_hex) {
 TEST(double_test, write_hex_no_buffer) {
   // "-0x1.8p+0" truncated to the first 4 chars, end points past them.
   char buf[4];
-  char* end = zmij::write_hex(buf, sizeof(buf), -1.5);
-  EXPECT_EQ(std::string(buf, end), "-0x1");
+  auto result = zmij::write_hex(buf, sizeof(buf), -1.5);
+  EXPECT_EQ(std::string(buf, result.out), "-0x1");
+  if (!ZMIJ_C) EXPECT_EQ(result.size, 9u);
 }
 
 #if !ZMIJ_C

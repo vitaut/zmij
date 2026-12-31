@@ -238,7 +238,7 @@ template <int order> auto twitter_markov_data() -> std::vector<uint64_t> {
 struct zmij_writer {
   template <typename T> auto operator()(char* out, T value) const -> char* {
     // n = 64 >= every integer buffer size, so this takes the direct path.
-    return zmij::write(out, 64, value);
+    return zmij::write(out, 64, value).out;
   }
 };
 
@@ -246,8 +246,8 @@ struct zmij_writer {
 // The range check is highly predictable on realistic streams.
 struct zmij_writer32 {
   auto operator()(char* out, uint64_t value) const -> char* {
-    return value <= UINT32_MAX ? zmij::write(out, 64, uint32_t(value))
-                               : zmij::write(out, 64, value);
+    return value <= UINT32_MAX ? zmij::write(out, 64, uint32_t(value)).out
+                               : zmij::write(out, 64, value).out;
   }
 };
 

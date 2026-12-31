@@ -414,13 +414,19 @@ TEST(zmij_impl_test, write_big_allocation_failure) {
   EXPECT_EQ(zmij::detail::write_big(buf, sizeof(buf), value, 30,
                                     zmij::format::scientific),
             0u);
-  EXPECT_EQ(zmij::write_scientific(buf, sizeof(buf), value, 30), nullptr);
-  EXPECT_EQ(zmij::write_general(buf, sizeof(buf), value, 30), nullptr);
-  EXPECT_EQ(zmij::write_fixed(buf, sizeof(buf), value, 30), nullptr);
+  for (zmij::write_result result :
+       {zmij::write_scientific(buf, sizeof(buf), value, 30),
+        zmij::write_general(buf, sizeof(buf), value, 30),
+        zmij::write_fixed(buf, sizeof(buf), value, 30)}) {
+    EXPECT_EQ(result.out, nullptr);
+    EXPECT_EQ(result.size, 0u);
+  }
   zmij::fail_malloc = false;
 
   // The same call succeeds once allocation works again.
-  EXPECT_NE(zmij::write_scientific(buf, sizeof(buf), value, 30), nullptr);
+  auto result = zmij::write_scientific(buf, sizeof(buf), value, 30);
+  EXPECT_NE(result.out, nullptr);
+  EXPECT_EQ(result.size, 36u);
 }
 #endif  // ZMIJ_USE_LONG_DOUBLE
 
