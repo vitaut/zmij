@@ -979,6 +979,15 @@ ZMIJ_INLINE auto to_digits<32>(uint64_t value, const data& d) noexcept
 #endif
 }
 
+// Same as memmove but inline in MSVC, which otherwise emits a call even for a
+// small constant size.
+template <size_t size>
+ZMIJ_INLINE void move(char* to, const char* from) noexcept {
+  char data[size];
+  memcpy(data, from, size);
+  memcpy(to, data, size);
+}
+
 // Writes `digits` to `buffer`, dropping the leading '0' when drop_leading_zero
 // is set. On SIMD, folds the shift into the digit shuffle to avoid a
 // dependent 16-byte memmove.
@@ -987,7 +996,7 @@ ZMIJ_INLINE void write_digits(char* buffer, dec_digits<64>::digits_type digits,
   if (!ZMIJ_USE_NEON && !ZMIJ_USE_SSE4_1) {
     (void)d;
     memcpy(buffer, &digits, sizeof(digits));
-    memmove(buffer, buffer + drop_leading_zero, sizeof(digits));
+    move<sizeof(digits)>(buffer, buffer + drop_leading_zero);
     return;
   }
 #if ZMIJ_USE_NEON
@@ -1878,7 +1887,12 @@ auto write(char* buffer, Float value) noexcept -> char* {
       // Padding dec_sig, a digit longer than dec.sig, absorbs the last digit.
       uint64_t dec_sig =
           dec.sig * 10 + uint64_t(-int(dec.has_last_digit) & dec.last_digit);
-      dec = {dec_sig * pow10s[num_zeros], dec.exp - num_zeros - 1, 0, false};
+      // Not dec = {...}, or MSVC passes dec through the stack on the normal
+      // path too.
+      dec.sig = dec_sig * pow10s[num_zeros];
+      dec.exp -= num_zeros + 1;
+      dec.last_digit = 0;
+      dec.has_last_digit = false;
     }
   } else {
     dec = ::to_decimal<Float>(bin_sig | traits::implicit_bit, bin_exp,
@@ -1928,7 +1942,7 @@ auto write(char* buffer, Float value) noexcept -> char* {
     write_digits(buffer, dig.digits, !has_extra_digit, *d);
     buffer[bcd_size + has_extra_digit - 1] = last_digit;
     unsigned point_pos = layout.point_pos;
-    memmove(start + layout.shift_pos, start + point_pos, bcd_size);
+    move<bcd_size>(start + layout.shift_pos, start + point_pos);
     start[point_pos] = '.';
     return buffer + layout.end_pos[num_digits + has_extra_digit - 1];
   }
