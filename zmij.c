@@ -3395,7 +3395,9 @@ typedef struct {
   // The full 16-byte reversal, as raw memory bytes 15, 14, ..., 0.
   m128i bswap;
 #  else
-  m128i hundred;
+  m128i ones;
+  m128i mul400;
+  m128i swap100;
   m128i moddiv10;
   m128i mul10k;
 #  endif  // ZMIJ_USE_SSE4_1
@@ -3499,7 +3501,9 @@ static const int_data int_static_data = {
     {ZMIJ_PACK8(15, 14, 13, 12, 11, 10, 9, 8),
      ZMIJ_PACK8(7, 6, 5, 4, 3, 2, 1, 0)},
 #  else
-    ZMIJ_SPLAT32(100),
+    ZMIJ_SPLAT16(1),
+    ZMIJ_SPLAT32(0xffff0000u | 400),
+    ZMIJ_SPLAT32(0x00014000),
     ZMIJ_SPLAT16(10 * (1 << 8) - 1),
     ZMIJ_SPLAT64(10000),
 #  endif  // ZMIJ_USE_SSE4_1
@@ -3690,17 +3694,31 @@ static ZMIJ_INLINE __m128i to_ascii_4x4(__m128i y, const int_data* d) {
                        _mm_mullo_epi16(neg10, _mm_mulhi_epu16(z, div10)));
 }
 #  else
+// Splits four numbers n = 100q + r < 10000, one in each 32-bit lane, into
+// 16-bit lanes [4r, q], low first.
+//
+// f = n * 5243 >> 3 has q in its high half and r / 100 as a 16-bit fraction in
+// its low half. Adding 1 to both halves makes the fraction too large, but by
+// less than 0.0023 + 2^-16 < 1/400, so mulhi by 400 gives exactly 4r. In the
+// high half, mulhi by 0xffff turns q + 1 back into q.
+static ZMIJ_INLINE __m128i split100_4x4(__m128i y, const int_data* d) {
+  const __m128i div100 = _mm_load_si128((const __m128i*)&d->div100);
+  const __m128i ones = _mm_load_si128((const __m128i*)&d->ones);
+  const __m128i mul400 = _mm_load_si128((const __m128i*)&d->mul400);
+
+  __m128i f = _mm_srli_epi32(_mm_madd_epi16(y, div100), 3);
+  return _mm_mulhi_epu16(_mm_add_epi16(f, ones), mul400);
+}
+
 // Converts four numbers < 10000, one in each 32-bit lane, to BCD digits, in
 // order within each lane.
 static ZMIJ_INLINE __m128i int_to_bcd_4x4(__m128i y, const int_data* d) {
-  const __m128i div100 = _mm_load_si128((const __m128i*)&d->div100);
   const __m128i div10 = _mm_load_si128((const __m128i*)&d->div10);
-  const __m128i hundred = _mm_load_si128((const __m128i*)&d->hundred);
+  const __m128i swap100 = _mm_load_si128((const __m128i*)&d->swap100);
   const __m128i moddiv10 = _mm_load_si128((const __m128i*)&d->moddiv10);
 
-  __m128i y_div_100 = _mm_srli_epi16(_mm_mulhi_epu16(y, div100), 3);
-  __m128i y_mod_100 = _mm_sub_epi16(y, _mm_mullo_epi16(y_div_100, hundred));
-  __m128i z = _mm_or_si128(_mm_slli_epi32(y_mod_100, 16), y_div_100);
+  // Swap the halves: 4r * 2^14 + q = (r << 16) + q.
+  __m128i z = _mm_madd_epi16(split100_4x4(y, d), swap100);
   return _mm_sub_epi16(_mm_slli_epi16(z, 8),
                        _mm_mullo_epi16(moddiv10, _mm_mulhi_epu16(z, div10)));
 }

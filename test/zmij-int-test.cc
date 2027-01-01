@@ -196,6 +196,20 @@ TYPED_TEST(int_test, boundary_values) {
   }
 }
 
+// Tests every four-digit value in all digit groups at once.
+TEST(int_api_test, four_digit_groups) {
+  for (uint32_t n = 0; n < 10000; ++n) {
+    uint32_t value32 = n * 10001;
+    EXPECT_EQ(zmij_to_string(value32), fmt::to_string(value32));
+    uint64_t value64 = value32 * uint64_t(100000001);
+    EXPECT_EQ(zmij_to_string(value64), fmt::to_string(value64));
+    // SSE2 left-aligns shorter values, so make it 20 digits long to keep the
+    // leading zeros of each group.
+    value64 += 10000000000000000000ull;
+    EXPECT_EQ(zmij_to_string(value64), fmt::to_string(value64));
+  }
+}
+
 TEST(int_api_test, truncation) {
   char buffer[4];
   char* end = zmij::write(buffer, 4, 123456).out;
