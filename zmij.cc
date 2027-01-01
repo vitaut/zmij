@@ -2178,81 +2178,61 @@ auto write_fixed(char* buffer, Float value, int precision) noexcept -> char* {
 
   if ZMIJ_UNLIKELY (!traits::is_normal(bin_exp)) {
     if (bin_exp != 0) return write_inf_nan(buffer, bin_sig != 0);
-    if (bin_sig == 0) return write_zero(buffer, precision);  // e.g. 0.000
-    normalize<Float>(bin_sig, bin_exp);
+    return write_zero(buffer, precision);  // zero or subnormal, e.g. 0.000
   }
 
   bin_exp -= traits::exp_offset;
   bin_sig |= traits::implicit_bit;
 
-  // Scale to 18 significant digits, retaining the fraction for later rounding.
-  int dec_exp = compute_dec_exp(int(bin_exp + traits::num_sig_bits)) - 17;
-  scaled_value scaled = scale<Float>(bin_sig, int(bin_exp), dec_exp);
-  // A one-too-small dec_exp estimate leaves 19 significant digits, so derive
-  // the count (and the exact leading exponent) from the truncated integral.
-  uint64_t integral = scaled.integral;
-  bool has_fraction = (scaled.fraction | scaled.fraction_tail) != 0;
-  int num_scaled_digits = 18 + (integral >= pow10s[18]);
-  int lead_exp = dec_exp + num_scaled_digits - 1;
-  int num_digits = lead_exp + 1 + precision;  // significant digits to emit
-
-  if ZMIJ_UNLIKELY (num_digits <= 0) {
-    // |value| < 10**-precision, so it rounds to 0, or up to 10**-precision iff
-    // |value| > 0.5 * 10**-precision (a tie rounds to 0). A 19-digit scale has
-    // leading digit 1 (< 5), so only the 18-digit case rounds up.
-    char* end = write_zero(buffer, precision);
-    uint64_t half = 5 * pow10s[17];
-    if (num_scaled_digits == 18 && lead_exp == -precision - 1 &&
-        (half < integral || (half == integral && has_fraction))) {
-      end[-1] = '1';
-    }
-    return end;
-  }
-
-  if ZMIJ_UNLIKELY (num_digits > 18)
+  // The product of the significand and 10**precision, both normalized to 64
+  // bits, is exact. Its high half has all integral bits if the result has up to
+  // 18 digits: value * 10**precision = product / 2**(64 + point_shift).
+  constexpr int sig_shift = 64 - traits::digits;
+  int log2_pow = int(log2_pow10(precision));
+  int64_t point_shift = sig_shift - 1 - log2_pow - int64_t(bin_exp);
+  if ZMIJ_UNLIKELY (point_shift > 64)  // |value| < 0.5 * 10**-precision
+    return write_zero(buffer, precision);
+  if ZMIJ_UNLIKELY (point_shift < 3)  // at least 2**60
+    return write_fixed_big(buffer, bin_sig, int(bin_exp), precision);
+  uint128_t product = umul128(uint64_t(bin_sig) << sig_shift,
+                              pow10s[precision] << (63 - log2_pow));
+  uint64_t product_hi = uint64_t(product >> 64);
+  // Shift right in two steps since point_shift can be 64.
+  uint64_t dec_sig =
+      round_even({product_hi >> 1 >> (point_shift - 1),
+                  product_hi << (64 - point_shift), uint64_t(product)});
+  if (dec_sig == 0) return write_zero(buffer, precision);
+  if ZMIJ_UNLIKELY (dec_sig >= pow10s[18])
     return write_fixed_big(buffer, bin_sig, int(bin_exp), precision);
 
-  uint64_t dec_sig = 0;
-  if (num_digits < num_scaled_digits) {
-    // Round the dropped decimal digits and retained fraction in one pass.
-    uint64_t pow = pow10s[num_scaled_digits - num_digits];
-    dec_sig = integral / pow;
-    uint64_t remainder = integral - dec_sig * pow;
-    uint64_t half = pow / 2;
-    // At half, round up for a nonzero fraction or an odd quotient.
-    uint64_t tie_up = (dec_sig & 1) | has_fraction;
-    dec_sig += remainder + tie_up > half;
-  } else {
-    dec_sig = round_even(scaled);
-  }
-  if (dec_sig >= pow10s[num_digits]) {  // carry to next power of ten
-    ++lead_exp;
-    dec_sig /= 10;
-  }
+  // The estimate from the binary exponent is at most one digit too small, even
+  // if rounding carried to the next power of ten.
+  int num_digits =
+      compute_dec_exp(int(bin_exp + traits::num_sig_bits)) + 1 + precision;
+  if (num_digits < 0) num_digits = 0;
+  num_digits += dec_sig >= pow10s[num_digits];
+  assert(dec_sig < pow10s[num_digits]);
   dec_sig *= pow10s[18 - num_digits];
   auto lo = unsigned(dec_sig % 100);
   auto hi = to_digits<64>(dec_sig / 100, static_data);
 
-  int num_int_digits = lead_exp + 1;
-  int total = num_int_digits + precision;  // significant digits + zero padding
-
+  int num_int_digits = num_digits - precision;
   if (num_int_digits <= 0) {  // |value| < 1: "0." + leading zeros + digits
     write2(buffer, '0', '.');
     memset(buffer + 2, '0', size_t(-num_int_digits));
     buffer += 2 - num_int_digits;
     memcpy(buffer, &hi.digits, 16);
     memcpy(buffer + 16, digits2(lo), 2);
-    return buffer + total;
+    return buffer + num_digits;
   }
 
   memcpy(buffer, &hi.digits, 16);
   memcpy(buffer + 16, digits2(lo), 2);
-  buffer[18] = '0';  // at most one carry digit: total <= 18, or 19 on carry
-  if (precision == 0) return buffer + total;
+  if (precision == 0) return buffer + num_digits;
   memmove(buffer + num_int_digits + 1, buffer + num_int_digits,
           size_t(precision));
   buffer[num_int_digits] = '.';
-  return buffer + total + 1;
+  return buffer + num_digits + 1;
 }
 
 template <typename Float>

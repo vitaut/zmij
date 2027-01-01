@@ -2731,84 +2731,65 @@ static ZMIJ_INLINE char* do_write_fixed(double value, char* buffer,
   bool is_normal = (unsigned)(bin_exp - 1) < (unsigned)(double_exp_mask - 1);
   if (ZMIJ_UNLIKELY(!is_normal)) {
     if (bin_exp != 0) return write_inf_nan(buffer, bin_sig != 0);
-    if (bin_sig == 0) return write_zero(buffer, precision);  // e.g. 0.000
-    normalize(&bin_sig, &bin_exp, double_num_sig_bits);
+    return write_zero(buffer, precision);  // zero or subnormal, e.g. 0.000
   }
 
   int value_exp = (int)(bin_exp - double_exp_offset);
   bin_sig |= double_implicit_bit;
 
-  // Scale to 18 significant digits, retaining the fraction for later rounding.
-  int dec_exp = compute_dec_exp(value_exp + double_num_sig_bits, true) - 17;
-  scaled_value scaled =
-      scale(bin_sig, value_exp, dec_exp, double_num_sig_bits, d);
-  // A one-too-small dec_exp estimate leaves 19 significant digits, so derive
-  // the count (and the exact leading exponent) from the truncated integral.
-  uint64_t integral = scaled.integral;
-  bool has_fraction = (scaled.fraction | scaled.fraction_tail) != 0;
-  int num_scaled_digits = 18 + (integral >= pow10s[18]);
-  int lead_exp = dec_exp + num_scaled_digits - 1;
-  int num_digits = lead_exp + 1 + precision;  // significant digits to emit
-
-  if (ZMIJ_UNLIKELY(num_digits <= 0)) {
-    // |value| < 10**-precision, so it rounds to 0, or up to 10**-precision iff
-    // |value| > 0.5 * 10**-precision (a tie rounds to even, i.e. 0).
-    char* end = write_zero(buffer, precision);
-    uint64_t half = 5 * pow10s[17];
-    if (num_scaled_digits == 18 && lead_exp == -precision - 1 &&
-        (half < integral || (half == integral && has_fraction))) {
-      end[-1] = '1';
-    }
-    return end;
+  // The product of the significand and 10**precision, both normalized to 64
+  // bits, is exact. Its high half has all integral bits if the result has up to
+  // 18 digits: value * 10**precision = product / 2**(64 + point_shift).
+  const int sig_shift = 63 - double_num_sig_bits;
+  int log2_pow = (precision * 217706) >> 16;  // floor(log2(10**precision))
+  int point_shift = sig_shift - 1 - log2_pow - value_exp;
+  if (ZMIJ_UNLIKELY(point_shift > 64))  // |value| < 0.5 * 10**-precision
+    return write_zero(buffer, precision);
+  uint64_t dec_sig = (uint64_t)1e18;
+  if (ZMIJ_LIKELY(point_shift >= 3)) {  // otherwise at least 2**60
+    uint128_t product =
+        umul128(bin_sig << sig_shift, pow10s[precision] << (63 - log2_pow));
+    uint64_t product_hi = hi64(product);
+    // Shift right in two steps since point_shift can be 64.
+    scaled_value scaled = {product_hi >> 1 >> (point_shift - 1),
+                           product_hi << (64 - point_shift), lo64(product)};
+    dec_sig = round_even(scaled);
+    if (dec_sig == 0) return write_zero(buffer, precision);
   }
-
-  if (ZMIJ_UNLIKELY(num_digits > 18)) {
+  if (ZMIJ_UNLIKELY(dec_sig >= pow10s[18])) {
     // The largest result is -DBL_MAX with 18 fractional digits: 329 chars.
     size_t size = do_write_big(start, 329, value, precision, zmij_format_fixed);
     return start + size;
   }
 
-  uint64_t dec_sig;
-  if (num_digits < num_scaled_digits) {
-    // Round the dropped decimal digits and retained fraction in one pass.
-    uint64_t pow = pow10s[num_scaled_digits - num_digits];
-    dec_sig = integral / pow;
-    uint64_t remainder = integral - dec_sig * pow;
-    uint64_t half = pow / 2;
-    bool round_up = half < remainder ||
-                    (half == remainder && (has_fraction || (dec_sig & 1) != 0));
-    dec_sig += round_up;
-  } else {
-    dec_sig = round_even(scaled);
-  }
-  if (dec_sig >= pow10s[num_digits]) {  // carry to next power of ten
-    ++lead_exp;
-    dec_sig /= 10;
-  }
+  // The estimate from the binary exponent is at most one digit too small, even
+  // if rounding carried to the next power of ten.
+  int num_digits =
+      compute_dec_exp(value_exp + double_num_sig_bits, true) + 1 + precision;
+  if (num_digits < 0) num_digits = 0;
+  num_digits += dec_sig >= pow10s[num_digits];
+  assert(dec_sig < pow10s[num_digits]);
   dec_sig *= pow10s[18 - num_digits];
   unsigned lo = (unsigned)(dec_sig % 100);
   dec_digits_double dig = to_digits_double(dec_sig / 100, d);
 
-  int num_int_digits = lead_exp + 1;
-  int total = num_int_digits + precision;  // significant digits + zero padding
-
+  int num_int_digits = num_digits - precision;
   if (num_int_digits <= 0) {  // |value| < 1: "0." + leading zeros + digits
     write2(buffer, '0', '.');
     memset(buffer + 2, '0', (size_t)-num_int_digits);
     buffer += 2 - num_int_digits;
     write_digits_double(buffer, dig.digits, false, d);
     memcpy(buffer + 16, digits2(lo), 2);
-    return buffer + total;
+    return buffer + num_digits;
   }
 
   write_digits_double(buffer, dig.digits, false, d);
   memcpy(buffer + 16, digits2(lo), 2);
-  buffer[18] = '0';  // at most one carry digit
-  if (precision == 0) return buffer + total;
+  if (precision == 0) return buffer + num_digits;
   memmove(buffer + num_int_digits + 1, buffer + num_int_digits,
           (size_t)precision);
   buffer[num_int_digits] = '.';
-  return buffer + total + 1;
+  return buffer + num_digits + 1;
 }
 
 // Shared implementation of the public write_hex entry points. `num_bits` is a
