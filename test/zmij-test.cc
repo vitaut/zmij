@@ -838,6 +838,22 @@ TEST(double_test, write_fixed) {
   EXPECT_EQ(buf[zmij::buffer_sizes<double>::fixed], '?');
 }
 
+TEST(double_test, write_fixed_exponents) {
+  // From values that round to zero to ones with more than 18 digits.
+  for (int exp = -70; exp <= 70; ++exp) {
+    double power = std::ldexp(1.0, exp);
+    for (double value : {std::nextafter(power, 0.0), power,
+                         std::nextafter(power, 2 * power), 1.5 * power}) {
+      for (int precision = 0; precision <= 18; ++precision) {
+        char expected[64];
+        snprintf(expected, sizeof(expected), "%.*f", precision, value);
+        EXPECT_EQ(to_fixed(value, precision), expected)
+            << "value=" << value << " precision=" << precision;
+      }
+    }
+  }
+}
+
 TEST(double_test, negative_precision) {
   // Pass the same negative/zero precision to printf, which defaults it to 6
   // (and treats 0 as 1 for %g), and check we produce identical output.
