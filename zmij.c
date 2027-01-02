@@ -2766,7 +2766,7 @@ static ZMIJ_INLINE char* do_write_fixed(double value, char* buffer,
   // if rounding carried to the next power of ten.
   int num_digits =
       compute_dec_exp(value_exp + double_num_sig_bits, true) + 1 + precision;
-  if (num_digits < 0) num_digits = 0;
+  assert(num_digits >= 0);  // since dec_sig != 0
   num_digits += dec_sig >= pow10s[num_digits];
   assert(dec_sig < pow10s[num_digits]);
   dec_sig *= pow10s[18 - num_digits];
@@ -2776,7 +2776,7 @@ static ZMIJ_INLINE char* do_write_fixed(double value, char* buffer,
   int num_int_digits = num_digits - precision;
   if (num_int_digits <= 0) {  // |value| < 1: "0." + leading zeros + digits
     write2(buffer, '0', '.');
-    memset(buffer + 2, '0', (size_t)-num_int_digits);
+    memset(buffer + 2, '0', 17);  // at most 17 leading zeros
     buffer += 2 - num_int_digits;
     write_digits_double(buffer, dig.digits, false, d);
     memcpy(buffer + 16, digits2(lo), 2);
