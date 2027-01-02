@@ -980,10 +980,9 @@ ZMIJ_INLINE auto to_digits<32>(uint64_t value, const data& d) noexcept
 #endif
 }
 
-// Same as memmove but inline in MSVC, which otherwise emits a call even for a
-// small constant size.
+// Avoid an out-of-line memmove on MSVC for small overlapping copies.
 template <size_t size>
-ZMIJ_INLINE void move(char* to, const char* from) noexcept {
+ZMIJ_INLINE void move_bytes(char* to, const char* from) noexcept {
   char data[size];
   memcpy(data, from, size);
   memcpy(to, data, size);
@@ -997,7 +996,7 @@ ZMIJ_INLINE void write_digits(char* buffer, dec_digits<64>::digits_type digits,
   if (!ZMIJ_USE_NEON && !ZMIJ_USE_SSE4_1) {
     (void)d;
     memcpy(buffer, &digits, sizeof(digits));
-    move<sizeof(digits)>(buffer, buffer + drop_leading_zero);
+    move_bytes<sizeof(digits)>(buffer, buffer + drop_leading_zero);
     return;
   }
 #if ZMIJ_USE_NEON
@@ -1888,10 +1887,9 @@ auto write(char* buffer, Float value) noexcept -> char* {
       // Padding dec_sig, a digit longer than dec.sig, absorbs the last digit.
       uint64_t dec_sig =
           dec.sig * 10 + uint64_t(-int(dec.has_last_digit) & dec.last_digit);
-      // Not dec = {...}, or MSVC passes dec through the stack on the normal
-      // path too.
+      // Keep dec off the stack on the normal path in MSVC.
       dec.sig = dec_sig * pow10s[num_zeros];
-      dec.exp -= num_zeros + 1;
+      dec.exp = dec.exp - num_zeros - 1;
       dec.last_digit = 0;
       dec.has_last_digit = false;
     }
@@ -1943,7 +1941,7 @@ auto write(char* buffer, Float value) noexcept -> char* {
     write_digits(buffer, dig.digits, !has_extra_digit, *d);
     buffer[bcd_size + has_extra_digit - 1] = last_digit;
     unsigned point_pos = layout.point_pos;
-    move<bcd_size>(start + layout.shift_pos, start + point_pos);
+    move_bytes<bcd_size>(start + layout.shift_pos, start + point_pos);
     start[point_pos] = '.';
     return buffer + layout.end_pos[num_digits + has_extra_digit - 1];
   }
