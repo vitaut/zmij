@@ -358,9 +358,8 @@ struct data {
   uint128 bswap = uint128{pack8(7, 6, 5, 4, 3, 2, 1, 0),
                           pack8(15, 14, 13, 12, 11, 10, 9, 8)};
 #  else
-  uint128 ones = splat16(1);
-  uint128 mul400 = splat32(0xffff0000u | 400);
-  uint128 swap100 = splat32(0x00014000);
+  uint128 high_one = splat32(1 << 16);
+  uint128 high100 = splat32(100u << 16);
   uint128 moddiv10 = splat16(10 * (1 << 8) - 1);
   uint128 mul10k = splat64(10000);
 #  endif  // ZMIJ_USE_SSE4_1
@@ -530,31 +529,22 @@ ZMIJ_INLINE auto to_ascii_4x4(__m128i y, const data& d) noexcept -> __m128i {
                        _mm_mullo_epi16(neg10, _mm_mulhi_epu16(z, div10)));
 }
 #  else
-// Splits four numbers n = 100q + r < 10000, one in each 32-bit lane, into
-// 16-bit lanes [4r, q], low first.
-//
-// f = n * 5243 >> 3 has q in its high half and r / 100 as a 16-bit fraction in
-// its low half. Adding 1 to both halves makes the fraction too large, but by
-// less than 0.0023 + 2^-16 < 1/400, so mulhi by 400 gives exactly 4r. In the
-// high half, mulhi by 0xffff turns q + 1 back into q.
-ZMIJ_INLINE auto split100_4x4(__m128i y, const data& d) noexcept -> __m128i {
-  const __m128i div100 = _mm_load_si128(m128ptr(&d.div100));
-  const __m128i ones = _mm_load_si128(m128ptr(&d.ones));
-  const __m128i mul400 = _mm_load_si128(m128ptr(&d.mul400));
-
-  __m128i f = _mm_srli_epi32(_mm_madd_epi16(y, div100), 3);
-  return _mm_mulhi_epu16(_mm_add_epi16(f, ones), mul400);
-}
-
 // Converts four numbers < 10000, one in each 32-bit lane, to BCD digits, in
 // order within each lane.
 ZMIJ_INLINE auto to_bcd_4x4(__m128i y, const data& d) noexcept -> __m128i {
+  const __m128i div100 = _mm_load_si128(m128ptr(&d.div100));
   const __m128i div10 = _mm_load_si128(m128ptr(&d.div10));
-  const __m128i swap100 = _mm_load_si128(m128ptr(&d.swap100));
+  const __m128i high_one = _mm_load_si128(m128ptr(&d.high_one));
+  const __m128i high100 = _mm_load_si128(m128ptr(&d.high100));
   const __m128i moddiv10 = _mm_load_si128(m128ptr(&d.moddiv10));
 
-  // Swap the halves: 4r * 2^14 + q = (r << 16) + q.
-  __m128i z = _mm_madd_epi16(split100_4x4(y, d), swap100);
+  // f = n * 5243 has q = n / 100 in bits 19 and up and r / 100 as a 16-bit
+  // fraction in bits 3..18. Adding 1 to the fraction makes it too large by less
+  // than 1/100, so mulhi by 100 gives exactly r. q comes from f in parallel.
+  __m128i f = _mm_madd_epi16(y, div100);  // n * 5243
+  __m128i frac = _mm_add_epi16(_mm_slli_epi32(f, 13), high_one);
+  __m128i z = _mm_or_si128(_mm_mulhi_epu16(frac, high100),
+                           _mm_srli_epi32(f, 19));  // (r << 16) | q
   return _mm_sub_epi16(_mm_slli_epi16(z, 8),
                        _mm_mullo_epi16(moddiv10, _mm_mulhi_epu16(z, div10)));
 }
